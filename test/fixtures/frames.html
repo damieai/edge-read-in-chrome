@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>带内嵌框架的页面</title></head>
+<body>
+<main>
+  <p id="outer">这是外层页面的文字，它不在框架里面。</p>
+  <iframe id="frame" width="700" height="300"></iframe>
+</main>
+<script>
+  // Load the inner page from a different origin (localhost vs 127.0.0.1).
+  document.getElementById('frame').src = location.origin.replace('127.0.0.1', 'localhost') + '/inner.html';
+</script>
+</body>
+</html>

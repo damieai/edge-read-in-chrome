@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>测试文章：大声朗读</title>
+<style>
+  body { font: 18px/1.8 system-ui, sans-serif; margin: 0; }
+  nav, footer { padding: 12px 24px; background: #eee; }
+  article { max-width: 720px; margin: 0 auto; padding: 24px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .spacer { height: 1400px; }
+  table { border-collapse: collapse; } td, th { border: 1px solid #999; padding: 4px 12px; }
+  .tag { display: inline-block; padding: 0 8px; border: 1px solid #999; border-radius: 99px; }
+</style>
+</head>
+<body>
+<nav id="nav"><a href="#">导航首页</a> <a href="#">导航栏目</a></nav>
+<article id="article">
+  <h1 id="title">大声朗读功能测试</h1>
+  <p id="p1">微软的大声朗读功能可以把网页内容读出来。它会<b>逐词</b>高亮正在朗读的文字<sup><a href="#ref1">[1]</a></sup>，方便读者跟随。</p>
+  <p id="p2">第二段用来测试段落之间的跳转。这一段有两句话，足够验证上一段和下一段按钮。</p>
+  <p id="hidden" style="display:none">这段隐藏文字不应该被朗读。</p>
+  <span class="sr-only">仅供屏幕阅读器的文字</span>
+  <pre id="code"><code>const skipped = "代码块默认跳过";</code></pre>
+  <h2 id="h2">列表和表格</h2>
+  <ul><li id="li1">第一项</li><li id="li2">第二项</li></ul>
+  <table><tr id="row1"><th>名称</th><th>价格</th></tr><tr id="row2"><td>苹果</td><td>三元</td></tr></table>
+  <p id="tags"><span class="tag">标签甲</span><span class="tag">标签乙</span></p>
+  <p id="p3">This paragraph is written in English to check mixed language text. It has two sentences.</p>
+  <p id="br">第一行文字<br>第二行文字<br><br>隔了一个空行的文字。</p>
+  <div class="spacer"></div>
+  <p id="far">这是页面下方很远的一段文字，用来测试从可见位置开始朗读。它也有第二句话，用来测试从某一句开始。</p>
+  <p id="last">最后一段，朗读到这里就结束了。</p>
+</article>
+<footer id="footer">页脚版权信息</footer>
+</body>
+</html>

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>App-style layout</title>
+<style>
+  body { margin: 0; font: 17px/1.7 system-ui, sans-serif; }
+  /* The whole page lives in a fixed, scrolling container, as many web apps do. */
+  #app { position: fixed; inset: 0; overflow: auto; }
+  #cookie { position: fixed; left: 0; right: 0; bottom: 0; height: 48px; background: #222; color: #fff; padding: 8px 24px; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px; }
+  .spacer { height: 1500px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="cookie">This site uses cookies to improve your experience.</div>
+  <main>
+    <div id="listing">
+      <div>src folder, updated three days ago</div>
+      <div>tests folder, updated twelve hours ago</div>
+      <div>LICENSE file, updated two years ago</div>
+    </div>
+    <article id="readme">
+      <h1 id="rh">Project overview</h1>
+      <p id="r1">This project lets you listen to any web page with natural sounding voices. It highlights every word as it is spoken so that you can follow along with your eyes.</p>
+      <p id="r2">The file listing above this article is not part of what a reader wants to hear. Neither is the cookie notice that floats at the bottom of the window.</p>
+      <div class="spacer"></div>
+      <p id="r3">This paragraph sits far down inside the scrolling container. The container has to scroll for it to come into view.</p>
+    </article>
+  </main>
+</div>
+</body>
+</html>
