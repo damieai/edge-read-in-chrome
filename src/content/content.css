@@ -1,17 +1,23 @@
 /* Highlight colors for the sentence and the word being read. Painted with the CSS Custom
-   Highlight API, so the page's own DOM is never touched. The "-dark" pair is used on pages
-   with light text on a dark background. */
-::highlight(era-sentence) {
-  background-color: rgba(255, 221, 51, 0.34);
-}
-::highlight(era-word) {
-  background-color: #ffcf33;
-  color: #111;
-}
-::highlight(era-sentence-dark) {
-  background-color: rgba(255, 214, 10, 0.24);
-}
-::highlight(era-word-dark) {
-  background-color: #ffd60a;
-  color: #111;
-}
+   Highlight API, so the page's own DOM is never touched. Each color comes as a pair for
+   ordinary pages and a "-dark" pair for pages with light text on a dark background.
+   Yellow is the default and carries no color in its name. */
+::highlight(era-sentence) { background-color: rgba(255, 221, 51, 0.34); }
+::highlight(era-word) { background-color: #ffcf33; color: #111; }
+::highlight(era-sentence-dark) { background-color: rgba(255, 214, 10, 0.24); }
+::highlight(era-word-dark) { background-color: #ffd60a; color: #111; }
+
+::highlight(era-sentence-green) { background-color: rgba(110, 215, 130, 0.32); }
+::highlight(era-word-green) { background-color: #7ddc8c; color: #111; }
+::highlight(era-sentence-green-dark) { background-color: rgba(80, 220, 125, 0.24); }
+::highlight(era-word-green-dark) { background-color: #5fe08a; color: #111; }
+
+::highlight(era-sentence-blue) { background-color: rgba(100, 175, 255, 0.3); }
+::highlight(era-word-blue) { background-color: #8cc4ff; color: #111; }
+::highlight(era-sentence-blue-dark) { background-color: rgba(100, 170, 255, 0.28); }
+::highlight(era-word-blue-dark) { background-color: #7db8ff; color: #111; }
+
+::highlight(era-sentence-pink) { background-color: rgba(255, 140, 185, 0.3); }
+::highlight(era-word-pink) { background-color: #ff9ec4; color: #111; }
+::highlight(era-sentence-pink-dark) { background-color: rgba(255, 120, 170, 0.26); }
+::highlight(era-word-pink-dark) { background-color: #ff8fbd; color: #111; }

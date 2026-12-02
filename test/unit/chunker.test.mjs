@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { joiner, normalizeRuns, packSentences, sentenceRanges, units } from '../../src/content/chunker.js';
+import { joiner, normalizeRuns, packSentences, Plan, sentenceRanges, simplifySpeech, units } from '../../src/content/chunker.js';
 
 const texts = (text, ranges) => ranges.map(([s, e]) => text.slice(s, e));
 
@@ -82,4 +82,50 @@ test('blocks are joined with a pause where the text has no ending punctuation', 
 test('CJK counts for more speech time than Latin letters', () => {
   assert.equal(units('abcd'), 4);
   assert.ok(Math.abs(units('中文') - 4.4) < 1e-9);
+});
+
+const tidy = (text) => simplifySpeech(normalizeRuns([{ text }]));
+
+test('of a web address only the site name is read', () => {
+  assert.equal(tidy('See https://github.com/rany2/edge-tts/blob/master/drm.py, then go on.').text, 'See github.com, then go on.');
+  assert.equal(tidy('官网是 www.example.com。').text, '官网是 example.com。');
+  assert.equal(tidy('Run it at http://localhost:3000/app first').text, 'Run it at http://localhost:3000/app first'); // no site name to speak of
+  // what is kept still points at its own place in the source, so the highlight lands on it
+  const out = tidy('See https://github.com/x ok');
+  assert.equal(out.text, 'See github.com ok');
+  assert.deepEqual([...out.off.slice(4, 14)], [12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+});
+
+test('emoji, rows of symbols and repeated punctuation are tidied away', () => {
+  assert.equal(tidy('好的😀👍🏽再见').text, '好的再见');
+  assert.equal(tidy('ok 😀 fine').text, 'ok fine');
+  assert.equal(tidy('标题=====正文').text, '标题 正文');
+  assert.equal(tidy('***** note -----').text, 'note');
+  assert.equal(tidy('Really!!!!! 真的？？？ 等等......好。。。。').text, 'Really! 真的？ 等等...好。');
+  assert.equal(tidy('a -- b ... c ——').text, 'a -- b ... c ——'); // ordinary dashes and ellipses stay
+});
+
+test('text with nothing to tidy is returned as it is', () => {
+  const src = normalizeRuns([{ text: 'Nothing special here. 普通的文字。' }]);
+  assert.equal(simplifySpeech(src), src);
+});
+
+// A stand-in for the page: blocks are plain strings.
+function fakeSource(texts) {
+  const blocks = texts.map((text, i) => ({ i, nodes: [{ isConnected: true }], bt: { text, nodes: [], idx: new Int32Array(text.length), off: new Int32Array(text.length) } }));
+  return { blocks, next: (b) => blocks[b.i + 1] ?? null, text: (b) => b.bt };
+}
+
+test('short neighbouring blocks share a request, but never across a change of language', () => {
+  const texts = ['第一段中文。', '第二段中文。', 'An English paragraph in between.', '最后一段中文。'];
+  const source = fakeSource(texts);
+  const chunksOf = (plan) => Array.from({ length: 9 }, (_, i) => plan.chunk(i)).filter(Boolean);
+
+  const one = chunksOf(new Plan(source, { block: source.blocks[0] }, 'zh'));
+  assert.deepEqual(one.map((c) => c.text), ['第一段中文。 第二段中文。 An English paragraph in between. 最后一段中文。']);
+  assert.equal(one[0].lang, 'zh');
+
+  const langOf = (_block, text) => (/^[\x20-\x7e]+$/.test(text) ? 'en' : 'zh');
+  const split = chunksOf(new Plan(source, { block: source.blocks[0] }, 'zh', langOf));
+  assert.deepEqual(split.map((c) => [c.lang, c.text]), [['zh', '第一段中文。 第二段中文。'], ['en', 'An English paragraph in between.'], ['zh', '最后一段中文。']]);
 });

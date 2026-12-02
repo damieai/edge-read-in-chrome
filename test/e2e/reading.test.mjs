@@ -324,7 +324,7 @@ test('when the speech service is unreachable the toolbar says so, and retry reco
     await p.start();
     await until(async () => (await p.state()).state === 'error', { message: 'the error state', timeout: 30000 });
     assert.equal(await p.bar('b.el.note.hidden'), false);
-    assert.match(await p.bar('b.el.noteText.textContent'), /朗读中断/);
+    assert.match(await p.bar('b.el.noteText.textContent'), /朗读中断：连不上语音服务。请先检查网络/, 'says in Chinese what is wrong and what to do');
     assert.equal(await p.bar('b.el.retry.hidden'), false);
   } finally {
     await t.sw(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [99] }));

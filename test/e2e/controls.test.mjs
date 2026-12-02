@@ -197,6 +197,8 @@ test('on a page extensions cannot touch, the button shows that reading is unavai
     await t.sw(async (tabId) => chrome.action.onClicked.dispatch(await chrome.tabs.get(tabId)), tabId);
     await until(() => t.sw((tabId) => chrome.action.getBadgeText({ tabId }).then((x) => x === '✕'), tabId), { message: 'the unavailable badge' });
     assert.equal((await t.audio())?.session ?? null, null);
+    assert.match(await t.sw((tabId) => chrome.action.getTitle({ tabId }), tabId), /无法朗读：浏览器的内部页面/, 'the tooltip says why');
+    await until(() => t.sw((tabId) => chrome.action.getPopup({ tabId }).then((x) => x === ''), tabId), { message: 'the next click to reach the extension again' });
   } finally {
     await page.close();
   }

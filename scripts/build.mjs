@@ -1,4 +1,4 @@
-// Bundles the three extension entry points into dist/ and copies static files.
+// Bundles the extension's entry points into dist/ and copies static files.
 import { build, context } from 'esbuild';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
@@ -14,6 +14,7 @@ const entries = [
   { entryPoints: [path.join(root, 'src/background/service-worker.js')], outfile: path.join(dist, 'service-worker.js'), format: 'esm' },
   { entryPoints: [path.join(root, 'src/offscreen/main.js')], outfile: path.join(dist, 'offscreen.js'), format: 'iife' },
   { entryPoints: [path.join(root, 'src/content/main.js')], outfile: path.join(dist, 'content.js'), format: 'iife' },
+  { entryPoints: [path.join(root, 'src/popup/main.js')], outfile: path.join(dist, 'unavailable.js'), format: 'iife' },
 ];
 
 // ---- icon: rounded blue tile with a white speaker and two sound waves, drawn with signed distance functions
@@ -72,6 +73,7 @@ async function statics() {
   await mkdir(path.join(dist, 'icons'), { recursive: true });
   await cp(path.join(root, 'manifest.json'), path.join(dist, 'manifest.json'));
   await cp(path.join(root, 'src/offscreen/offscreen.html'), path.join(dist, 'offscreen.html'));
+  await cp(path.join(root, 'src/popup/unavailable.html'), path.join(dist, 'unavailable.html'));
   await cp(path.join(root, 'src/content/content.css'), path.join(dist, 'content.css'));
   for (const s of [16, 32, 48, 128]) await writeFile(path.join(dist, `icons/icon${s}.png`), icon(s));
 }

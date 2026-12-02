@@ -1,7 +1,7 @@
 // Content script entry: one per frame. Wires the reader of this frame to the toolbar (which
 // always lives in the top frame) and to the commands coming from the service worker.
 import { BAR_HOST_ID } from '../shared/constants.js';
-import { Bar } from './bar/bar.js';
+import { Bar, expectedInsets } from './bar/bar.js';
 import { caretAt, caretIsNear, Reader } from './reader.js';
 
 function boot() {
@@ -21,11 +21,15 @@ function boot() {
         show() { remote = false; getBar().show(); },
         hide() { if (!remote) bar?.hide(); },
         update(patch) { if (!remote) getBar().update(patch); },
+        // (before the toolbar is up, where it will appear: at its remembered position)
+        insets(barPos) { return bar?.visible ? bar.insets() : expectedInsets(barPos, window.innerHeight); },
       }
     : {
         show() { toTopFrame({ type: 'bar.show' }); },
         hide() { toTopFrame({ type: 'bar.hide' }); },
         update(patch) { toTopFrame({ type: 'bar.update', patch }); },
+        // The toolbar is in another document; where it overlaps this frame is unknown.
+        insets() { return { top: 16, bottom: 0 }; },
       };
 
   const reader = new Reader(ui);
@@ -67,6 +71,8 @@ function boot() {
         else if (msg.cmd === 'pause') reader.toggle();
         else if (msg.cmd === 'next') reader.next();
         else if (msg.cmd === 'prev') reader.prev();
+        else if (msg.cmd === 'next-sentence') reader.nextSentence();
+        else if (msg.cmd === 'prev-sentence') reader.prevSentence();
         sendResponse({ ok: true });
         return;
       case 'alive':

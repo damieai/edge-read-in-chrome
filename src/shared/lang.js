@@ -27,12 +27,7 @@ const ARABIC = ['ar', 'fa', 'ur', 'ps'];
 const DEVANAGARI = ['hi', 'mr', 'ne'];
 const NON_LATIN = new Set(['zh', 'zh-TW', 'zh-HK', 'ja', 'ko', 'he', 'th', 'el', ...CYRILLIC, ...ARABIC, ...DEVANAGARI]);
 
-/**
- * Decides the language from the writing system where that is unambiguous.
- * Returns null for Latin-script text, which needs a statistical detector.
- */
-export function detectByScript(sample, hintTag) {
-  const hint = langKey(hintTag);
+function countScripts(sample) {
   const n = { han: 0, kana: 0, hangul: 0, cyrillic: 0, arabic: 0, hebrew: 0, thai: 0, deva: 0, greek: 0, latin: 0 };
   let total = 0;
   for (const ch of sample) {
@@ -50,6 +45,10 @@ export function detectByScript(sample, hintTag) {
     else if ((c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || (c >= 0xc0 && c <= 0x24f)) k = 'latin';
     if (k) { n[k]++; total++; }
   }
+  return { n, total };
+}
+
+function scriptLanguage({ n, total }, hint) {
   if (!total) return null;
   const share = (k) => n[k] / total;
   if (share('kana') > 0.06) return 'ja';
@@ -62,6 +61,43 @@ export function detectByScript(sample, hintTag) {
   if (share('deva') > 0.4) return DEVANAGARI.includes(hint) ? hint : 'hi';
   if (share('greek') > 0.4) return 'el';
   return null;
+}
+
+/**
+ * Decides the language from the writing system where that is unambiguous.
+ * Returns null for Latin-script text, which needs a statistical detector.
+ */
+export function detectByScript(sample, hintTag) {
+  return scriptLanguage(countScripts(sample), langKey(hintTag));
+}
+
+// A paragraph needs about this much text before it is worth changing voice for: roughly five
+// English words or a dozen Chinese characters.
+const SWITCH_WEIGHT = 30;
+const baseOf = (key) => key.split('-')[0];
+
+/**
+ * The language to read one paragraph in, inside a text that as a whole is in `sessionLang`.
+ * Only switches when the paragraph is clearly in another language: a different writing system,
+ * or Latin script inside a non-Latin text. Latin-script languages can't be told apart here, so
+ * for those it relies on `attrTag`, a lang attribute set on the paragraph or close to it.
+ */
+export function blockLanguage(text, sessionLang, attrTag) {
+  const counts = countScripts(text);
+  const { n, total } = counts;
+  if (n.latin + 2.5 * (total - n.latin) < SWITCH_WEIGHT) return sessionLang;
+  const attr = langKey(attrTag);
+  const byScript = scriptLanguage(counts, attr || sessionLang);
+  if (byScript) {
+    if (baseOf(byScript) === baseOf(sessionLang)) return sessionLang;
+    // A line of kanji without kana inside a Japanese text is still Japanese.
+    if (sessionLang === 'ja' && baseOf(byScript) === 'zh' && baseOf(attr) !== 'zh') return sessionLang;
+    return byScript;
+  }
+  if (n.latin / total < 0.9) return sessionLang;
+  const latinAttr = attr && !NON_LATIN.has(attr) ? attr : '';
+  if (NON_LATIN.has(sessionLang)) return latinAttr || 'en';
+  return latinAttr || sessionLang;
 }
 
 /** Full detection; `detector` is chrome.i18n.detectLanguage where available. */

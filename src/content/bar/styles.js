@@ -38,12 +38,16 @@ export const STYLES = `
 }
 [hidden] { display: none !important; }
 .wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--fg); }
+.wrap.up { flex-direction: column-reverse; }
 .bar {
   display: flex; align-items: center; gap: 2px; padding: 4px 6px;
   background: var(--bg); border-radius: 12px;
   box-shadow: 0 0 0 1px var(--line), 0 4px 16px rgba(0, 0, 0, 0.2);
-  user-select: none; cursor: grab; touch-action: none;
+  user-select: none; cursor: grab; touch-action: none; position: relative;
 }
+.progress { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 2px; background: var(--line); overflow: hidden; pointer-events: none; }
+.fill { display: block; height: 100%; background: var(--accent); transition: width 0.4s linear; }
+.time { padding: 0 6px; color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bar.dragging { cursor: grabbing; }
 button { all: unset; box-sizing: border-box; cursor: pointer; color: inherit; font: inherit; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -68,6 +72,8 @@ svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
 .btn.play[data-mode="busy"] .spinner { display: block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .btn.locate { color: var(--accent); }
+.btn.back svg, .btn.fwd svg { width: 18px; height: 18px; }
+.btn.more[data-dot="1"]::after { content: ""; position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .grip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 34px; color: var(--muted); opacity: 0.7; }
 .grip svg { width: 16px; height: 16px; }
 .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
@@ -76,12 +82,13 @@ svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
   background: var(--bg); border-radius: 8px; box-shadow: 0 0 0 1px var(--line), 0 4px 16px rgba(0, 0, 0, 0.2);
 }
 .note[data-kind="error"] { color: var(--danger); }
-.link { color: var(--accent); font-weight: 600; padding: 0 2px; border-radius: 4px; }
+.link { color: var(--accent); font-weight: 600; padding: 0 2px; border-radius: 4px; white-space: nowrap; flex: none; }
 .link:hover { text-decoration: underline; }
 .panel {
   width: 300px; max-width: calc(100vw - 16px); padding: 12px;
   background: var(--bg); border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 8px 28px rgba(0, 0, 0, 0.26);
   display: flex; flex-direction: column; gap: 8px;
+  max-height: calc(100vh - 84px); overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box;
 }
 .panel[data-kind="voice"] { width: 320px; padding: 8px; }
 .big { align-self: center; font-size: 24px; font-weight: 650; padding: 0 10px; border-radius: 8px; font-variant-numeric: tabular-nums; }
@@ -89,6 +96,21 @@ svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
 input[type="range"] { width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
 .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.chips.left { justify-content: flex-start; }
+.row { display: flex; align-items: center; gap: 10px; }
+.row input[type="range"] { flex: 1; margin: 0; }
+.label { color: var(--muted); font-size: 12px; flex: none; }
+.value { min-width: 36px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.section { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.sub { color: var(--muted); font-size: 12px; }
+.swatches { display: flex; gap: 8px; }
+.swatch { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line); }
+.swatch.yellow { background: #ffcf33; }
+.swatch.green { background: #7ddc8c; }
+.swatch.blue { background: #8cc4ff; }
+.swatch.pink { background: #ff9ec4; }
+.swatch.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.unset { opacity: 0.8; }
 .chip { padding: 3px 9px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); font-variant-numeric: tabular-nums; }
 .chip:hover { background: var(--hover); }
 .chip.on { background: var(--accent); color: var(--accent-fg); box-shadow: none; }

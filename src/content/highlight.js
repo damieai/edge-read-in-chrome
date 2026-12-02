@@ -2,24 +2,31 @@
 import { BAR_HOST_ID } from '../shared/constants.js';
 import cssText from './content.css';
 
-const NAMES = { sentence: 'era-sentence', word: 'era-word', sentenceDark: 'era-sentence-dark', wordDark: 'era-word-dark' };
 const supported = typeof Highlight === 'function' && !!globalThis.CSS?.highlights;
+
+/** Name of the highlight (see content.css) for a kind ('sentence' | 'word'), a color and a page tone. */
+export function highlightName(kind, color, dark) {
+  return `era-${kind}${color && color !== 'yellow' ? `-${color}` : ''}${dark ? '-dark' : ''}`;
+}
 
 export class Highlighter {
   constructor() {
-    this.layers = null;
+    this.layers = new Map(); // highlight name -> Highlight
     this.styled = new WeakSet();
+    this.color = 'yellow';
+    this.mode = 'both'; // 'both' | 'sentence' | 'word' | 'off'
   }
 
-  #ensure() {
-    if (this.layers || !supported) return;
-    this.layers = {};
-    for (const [key, name] of Object.entries(NAMES)) {
-      const h = new Highlight();
-      h.priority = key.startsWith('word') ? 2 : 1;
+  #layer(kind, dark) {
+    const name = highlightName(kind, this.color, dark);
+    let h = this.layers.get(name);
+    if (!h) {
+      h = new Highlight();
+      h.priority = kind === 'word' ? 2 : 1;
       CSS.highlights.set(name, h);
-      this.layers[key] = h;
+      this.layers.set(name, h);
     }
+    return h;
   }
 
   // ::highlight() rules don't reach into shadow trees, so each one that holds text gets its own copy.
@@ -40,21 +47,24 @@ export class Highlighter {
 
   /** @param {Range[]} sentence @param {Range[]} word @param {boolean} dark light-on-dark page */
   set(sentence, word, dark) {
-    this.#ensure();
-    if (!this.layers) return;
-    for (const h of Object.values(this.layers)) h.clear();
-    for (const r of sentence) { this.#styleRoot(r); this.layers[dark ? 'sentenceDark' : 'sentence'].add(r); }
-    for (const r of word) this.layers[dark ? 'wordDark' : 'word'].add(r);
+    if (!supported) return;
+    this.clear();
+    const paint = (kind, ranges) => {
+      if (!ranges.length) return;
+      const layer = this.#layer(kind, dark);
+      for (const r of ranges) { this.#styleRoot(r); layer.add(r); }
+    };
+    if (this.mode === 'both' || this.mode === 'sentence') paint('sentence', sentence);
+    if (this.mode === 'both' || this.mode === 'word') paint('word', word);
   }
 
   clear() {
-    if (this.layers) for (const h of Object.values(this.layers)) h.clear();
+    for (const h of this.layers.values()) h.clear();
   }
 
   dispose() {
-    if (!this.layers) return;
-    for (const name of Object.values(NAMES)) CSS.highlights.delete(name);
-    this.layers = null;
+    for (const name of this.layers.keys()) CSS.highlights.delete(name);
+    this.layers.clear();
   }
 }
 
@@ -83,15 +93,19 @@ const fromBar = (ev) => ev.composedPath().some((n) => n.id === BAR_HOST_ID);
  * Following resumes on its own once the reading position is back in view.
  */
 export class Follower {
-  /** @param {(following: boolean) => void} onChange */
-  constructor(onChange) {
+  /**
+   * @param {(following: boolean) => void} onChange
+   * @param {() => { top: number, bottom: number }} insets how much of the viewport's top and
+   *   bottom is taken by the toolbar right now
+   */
+  constructor(onChange, insets = () => ({ top: 0, bottom: 0 })) {
     this.onChange = onChange;
+    this.insets = insets;
     this.enabled = true;
     this.following = true;
     this.intentAt = 0;
     this.autoAt = 0;
     this.userScrollAt = 0;
-    this.topInset = 72; // room for the toolbar
     const intent = (ev) => { if (!fromBar(ev)) this.intentAt = performance.now(); };
     this.listeners = [
       ['wheel', intent], ['touchmove', intent], ['pointerdown', intent],
@@ -129,7 +143,8 @@ export class Follower {
   /** The visible band a range should sit in, and the element that scrolls it. */
   #frame(range) {
     const scroller = scrollerOf(range.startContainer);
-    let top = this.topInset, bottom = window.innerHeight;
+    const inset = this.insets();
+    let top = inset.top, bottom = window.innerHeight - inset.bottom;
     if (scroller) {
       const r = scroller.getBoundingClientRect();
       top = Math.max(top, r.top);

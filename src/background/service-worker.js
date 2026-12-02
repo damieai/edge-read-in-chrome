@@ -2,6 +2,7 @@
 // lifecycle, the header rule the speech service needs, and message routing between the page that
 // is being read and the engine. It keeps no state in memory that it can't rebuild.
 import { edgeUserAgent, TTS_HOST } from '../shared/constants.js';
+import { UNAVAILABLE, whyUnavailable } from '../shared/unavailable.js';
 import { getVoices } from './voices.js';
 
 // ---- the speech service only talks to clients whose User-Agent says "Edge"
@@ -96,20 +97,33 @@ async function pickFrame(tabId) {
   }
 }
 
-async function flashUnavailable(tabId) {
+/** Says that this page can't be read, and why: a badge, the button's tooltip, and a popup under the button. */
+async function showUnavailable(tab) {
+  const tabId = tab.id, why = whyUnavailable(tab.url);
   await chrome.action.setBadgeBackgroundColor({ tabId, color: '#c62828' }).catch(() => {});
   await chrome.action.setBadgeText({ tabId, text: '✕' }).catch(() => {});
   setTimeout(() => chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {}), 2500);
+  // (Chrome forgets a tab's own title when the tab goes to another page.)
+  chrome.action.setTitle({ tabId, title: `无法朗读：${UNAVAILABLE[why]}` }).catch(() => {});
+  try {
+    await chrome.action.setPopup({ tabId, popup: `unavailable.html?why=${why}` });
+    await chrome.action.openPopup();
+  } catch {
+    // Older Chrome, or no focused window: the badge and the tooltip have to do.
+  } finally {
+    // With a popup set, clicks would no longer reach onClicked.
+    chrome.action.setPopup({ tabId, popup: '' }).catch(() => {});
+  }
 }
 
 async function start(tab, mode, frameId) {
   if (!tab?.id) return;
-  if (!(await ensureContent(tab.id))) return flashUnavailable(tab.id);
+  if (!(await ensureContent(tab.id))) return showUnavailable(tab);
   const target = frameId ?? (await pickFrame(tab.id));
   try {
     await sendToFrame(tab.id, target, { type: 'cmd', cmd: 'start', mode });
   } catch {
-    await sendToFrame(tab.id, 0, { type: 'cmd', cmd: 'start', mode }).catch(() => flashUnavailable(tab.id));
+    await sendToFrame(tab.id, 0, { type: 'cmd', cmd: 'start', mode }).catch(() => showUnavailable(tab));
   }
 }
 
@@ -127,13 +141,19 @@ async function toggle(tab) {
   await start(tab, 'auto');
 }
 
-/** Forwards a control command (pause/next/prev) to whichever frame is reading. */
+/** Forwards a control command (pause, next, prev, next-sentence, prev-sentence) to whichever frame is reading. */
 async function control(cmd) {
   const active = await getActive();
   if (active) sendToFrame(active.tabId, active.frameId, { type: 'cmd', cmd }).catch(() => {});
 }
 
 chrome.action.onClicked.addListener((tab) => { toggle(tab); });
+
+// ---- keyboard shortcuts, as the user has them set up
+
+const getShortcuts = async () => Object.fromEntries((await chrome.commands.getAll()).map((c) => [c.name, c.shortcut || '']));
+
+getShortcuts().then((keys) => chrome.action.setTitle({ title: keys.toggle ? `大声朗读（${keys.toggle}）` : '大声朗读' })).catch(() => {});
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command === 'toggle') {
@@ -196,8 +216,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (active && active.tabId === tabId && active.frameId === frameId && (!msg.gen || active.gen === msg.gen)) await stopEngine();
         return {};
       })());
+    // Reading reached the end: the toolbar stays for a moment, but nothing is playing any more.
+    case 'ended':
+      return reply((async () => {
+        const active = await getActive();
+        if (active && active.tabId === tabId && active.gen === msg.gen) await chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {});
+        return {};
+      })());
     case 'voices':
       return reply(getVoices());
+    case 'shortcuts':
+      return reply(getShortcuts());
     // Toolbar (top frame) <-> reader (possibly an inner frame) of the same tab
     case 'toFrame':
       return reply(sendToFrame(tabId, msg.frameId, msg.msg).catch(() => ({ error: 'gone' })));

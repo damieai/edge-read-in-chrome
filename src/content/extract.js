@@ -2,7 +2,7 @@
 // element (a paragraph, a heading, a list item, a table row…). Blocks are found lazily, one at
 // a time, so a long page costs nothing until it is actually read.
 import { isReachable, makeReject, nextNode, parentFlat, prevNode } from './dom-walk.js';
-import { normalizeRuns } from './chunker.js';
+import { normalizeRuns, simplifySpeech } from './chunker.js';
 
 const SEP_NONE = 0, SEP_SPACE = 1, SEP_CELL = 2;
 const hasText = (node) => /\S/.test(node.data);
@@ -16,13 +16,15 @@ const SPEAKABLE = /[\p{L}\p{N}]/u;
 
 export class BlockSource {
   /**
-   * @param {{ root: Node, semantic: boolean, readCode: boolean, limit?: Range | null }} opts
+   * @param {{ root: Node, semantic: boolean, readCode: boolean, clean?: boolean, limit?: Range | null }} opts
+   * `clean` tidies the text for listening (see simplifySpeech).
    * `limit` restricts reading to a range (used for "read selection").
    */
-  constructor({ root, semantic, readCode, limit = null }) {
+  constructor({ root, semantic, readCode, clean = false, limit = null }) {
     this.root = root;
     this.semantic = semantic;
     this.readCode = readCode;
+    this.clean = clean;
     this.limit = limit;
     this.reject = makeReject({ semantic, readCode });
     this.info = new WeakMap();
@@ -175,7 +177,7 @@ export class BlockSource {
       }
       return { text: node.data.slice(from, to), base: from, sep: block.seps[i] };
     });
-    const out = normalizeRuns(runs);
+    const out = this.clean ? simplifySpeech(normalizeRuns(runs)) : normalizeRuns(runs);
     block.bt = SPEAKABLE.test(out.text) ? { text: out.text, nodes: block.nodes, idx: out.idx, off: out.off } : null;
     return block.bt;
   }
