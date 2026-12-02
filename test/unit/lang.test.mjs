@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectByScript, detectLanguage, FALLBACK_VOICE, langKey, pickVoice } from '../../src/shared/lang.js';
+import { blockLanguage, detectByScript, detectLanguage, FALLBACK_VOICE, langKey, pickVoice } from '../../src/shared/lang.js';
 
 test('language tags reduce to the key voices are remembered under', () => {
   assert.equal(langKey('zh-CN'), 'zh');
@@ -45,4 +45,22 @@ test('voice choice: remembered, then default, then any voice of the language', (
   assert.equal(pickVoice('sv', {}, voices), 'sv-SE-SofieNeural');
   assert.equal(pickVoice('xx', {}, voices), FALLBACK_VOICE);
   assert.equal(pickVoice('ja', {}, null), 'ja-JP-NanamiNeural'); // list not loaded yet: trust the default
+});
+
+test('a paragraph clearly in another language is read in that language', () => {
+  const english = 'This paragraph is written in English to check mixed language text.';
+  assert.equal(blockLanguage(english, 'zh', ''), 'en');
+  assert.equal(blockLanguage(english, 'zh', 'fr'), 'fr'); // the paragraph says what it is
+  assert.equal(blockLanguage('这是一段夹在英文文章里的中文内容，足够长。', 'en', ''), 'zh');
+  assert.equal(blockLanguage('これは日本語の段落です。十分な長さがあります。', 'zh', ''), 'ja');
+});
+
+test('a paragraph does not switch language without a good reason', () => {
+  assert.equal(blockLanguage('Getting Started', 'zh', ''), 'zh'); // too short to be worth a change of voice
+  assert.equal(blockLanguage('我们用 Chrome 的 offscreen 文档来播放声音，比较稳定。', 'zh', ''), 'zh'); // mixed, mostly Chinese
+  assert.equal(blockLanguage('東京都渋谷区神宮前一丁目十四番三十号', 'ja', ''), 'ja'); // kanji only, still Japanese
+  assert.equal(blockLanguage('這是一段繁體中文的文字內容，足夠長了。', 'zh', ''), 'zh'); // same language, other region
+  const french = 'Ceci est un paragraphe en français, assez long pour compter.';
+  assert.equal(blockLanguage(french, 'en', ''), 'en'); // Latin languages can't be told apart by script
+  assert.equal(blockLanguage(french, 'en', 'fr-FR'), 'fr');
 });

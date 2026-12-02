@@ -1,6 +1,6 @@
 {
   "name": "edge-read-in-chrome",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Chrome extension that reproduces Microsoft Edge's Read Aloud using the Edge online neural voices",
   "type": "module",

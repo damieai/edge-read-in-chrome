@@ -52,10 +52,18 @@ export class Engine {
         break;
       case 'resume':
         s.userPaused = false;
+        s.slept = false;
         this.audio.play().catch(() => {});
         break;
       case 'rate':
         this.#setRate(s, msg.rate, msg.final !== false);
+        break;
+      case 'volume':
+        this.audio.volume = clamp(msg.volume ?? 1, 0, 1);
+        break;
+      case 'sleep':
+        s.sleepAt = msg.at || 0;
+        s.slept = false;
         break;
       case 'stop':
         this.#stop();
@@ -79,9 +87,12 @@ export class Engine {
       token: 0, // bumped whenever queued work is invalidated
       inflight: null, ctl: null,
       done: false, ended: false, userPaused: false, failure: null,
+      sleepAt: p.sleepAt || 0, // wall-clock time at which to pause (the sleep timer)
+      slept: false,
     };
     this.s = s;
     this.waiting = true;
+    this.audio.volume = clamp(p.volume ?? 1, 0, 1);
     if (!(await this.player.reset()) || this.s !== s) return;
     this.#applyRate(s);
     this.audio.play().catch(() => {});
@@ -125,7 +136,8 @@ export class Engine {
         continue;
       }
       try {
-        await this.#speak(s, index, chunk.text, offset, token, 0);
+        // A chunk in another language than the rest comes with a voice of its own.
+        await this.#speak(s, index, chunk.text, offset, token, 0, chunk.voice || s.voice);
         if (this.s === s && token === s.token) { s.nextIndex = index + 1; s.nextOffset = 0; }
       } catch (err) {
         if (this.s !== s) return;
@@ -150,11 +162,11 @@ export class Engine {
   }
 
   /** Synthesizes chunk text from `charOffset` on and appends it to the timeline as one segment. */
-  async #speak(s, index, text, charOffset, token, continuation) {
+  async #speak(s, index, text, charOffset, token, continuation, voice) {
     const body = text.slice(charOffset);
     if (!body.trim()) return;
     const rate = nativeRate(s.targetRate);
-    const seg = { id: ++s.segSeq, index, charOffset, rate, base: null, end: null, words: [], sent: 0, dropped: false };
+    const seg = { id: ++s.segSeq, index, charOffset, rate, voice, base: null, end: null, words: [], sent: 0, dropped: false };
     s.segs.push(seg);
     const live = () => this.s === s && !seg.dropped;
 
@@ -193,7 +205,7 @@ export class Engine {
       this.#toTab(s, { type: 'tl.segEnd', id: seg.id, end }).catch(() => {});
     };
 
-    const key = `${s.voice}|${rate}|${body}`;
+    const key = `${voice}|${rate}|${body}`;
     const cached = this.cache.get(key);
     const ctl = new AbortController();
     s.ctl = ctl;
@@ -207,7 +219,7 @@ export class Engine {
       } else {
         const audio = [], rawWords = [];
         await synthesize({
-          text: body, voice: s.voice, rate, signal: ctl.signal,
+          text: body, voice, rate, signal: ctl.signal,
           onAudio: (bytes) => { if (live()) { audio.push(bytes); this.player.append(bytes); } },
           onWords: (words) => { rawWords.push(...words); onWords(words); },
         });
@@ -220,7 +232,7 @@ export class Engine {
         // starting after the last word we know was spoken.
         await finish();
         const last = seg.words.at(-1);
-        return this.#speak(s, index, text, last ? last[1] : charOffset, token, continuation + 1);
+        return this.#speak(s, index, text, last ? last[1] : charOffset, token, continuation + 1, voice);
       }
       throw err;
     } finally {
@@ -295,7 +307,8 @@ export class Engine {
     this.#toTab(s, {
       type: 'clock', state,
       pos: this.audio.currentTime, rate: this.audio.playbackRate, wall: Date.now(),
-      targetRate: s.targetRate, error: state === 'error' ? s.failure.message : undefined,
+      targetRate: s.targetRate, slept: s.slept || undefined,
+      error: state === 'error' ? s.failure.message : undefined, errorKind: state === 'error' ? s.failure.kind : undefined,
     }).catch(() => {});
   }
 
@@ -312,6 +325,14 @@ export class Engine {
   #tick() {
     const s = this.s;
     if (!s) return;
+    if (s.sleepAt && Date.now() >= s.sleepAt) {
+      // The sleep timer ran out. It lives here because this document keeps exact time while it
+      // plays, unlike a page in a background tab.
+      s.sleepAt = 0;
+      s.slept = true;
+      s.userPaused = true;
+      this.audio.pause();
+    }
     this.player.evictOld();
     if (s.segs.length > 40) s.segs = s.segs.filter((g) => g.end === null || g.end > this.audio.currentTime - 30);
     this.#applyRate(s);
@@ -326,7 +347,7 @@ export class Engine {
 
   #setupMediaKeys() {
     if (!('mediaSession' in navigator)) return;
-    for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'stop']) {
+    for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward', 'seekforward', 'stop']) {
       try {
         navigator.mediaSession.setActionHandler(action, () => {
           if (this.s) this.#toTab(this.s, { type: 'media', action }).catch(() => {});

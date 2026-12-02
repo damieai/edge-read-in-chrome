@@ -62,6 +62,65 @@ export function normalizeRuns(runs) {
   return { text: chars.join(''), idx: Int32Array.from(idx), off: Int32Array.from(off) };
 }
 
+// ---- text that is tidied up before it is spoken
+
+const URL = String.raw`\b(?:https?:\/\/|www\.)[^\s<>"'“”‘’　-〿＀-￯一-鿿]+`;
+const EMOJI = String.raw`[\p{Extended_Pictographic}\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}️⃣]+`;
+// 1: a web address; 2: emoji; 3: a row of one decorative symbol ("-----", "*****");
+// 4: a long row of dots; 5: one punctuation mark repeated ("!!!!", "。。。").
+const TIDY = new RegExp(`(${URL})|(${EMOJI})|([-=_*#+|\\\\/<>^·•—–─━═~])\\3{2,}|(\\.{4,})|([!?！？。，,、～])\\5{2,}`, 'gu');
+
+/** Where the site name sits inside a web address: [start, end), or null when there is none worth reading alone. */
+function hostSpan(url) {
+  const m = /^(?:https?:\/\/)?(?:[^/?#@]*@)?(?:www\.)?([^/?#:]+)/i.exec(url);
+  if (!m || !m[1].includes('.')) return null;
+  return [m[0].length - m[1].length, m[0].length];
+}
+
+/**
+ * Makes block text pleasant to listen to: of a web address only the site name is read, emoji
+ * and rows of decorative symbols are skipped, repeated punctuation is said once. Takes and
+ * returns the `{ text, idx, off }` shape of normalizeRuns, so every character that is kept
+ * still points at its place in the DOM.
+ */
+export function simplifySpeech(src) {
+  const { text, idx, off } = src;
+  const chars = [], ni = [], no = [];
+  const emit = (c, i, o) => {
+    if (c === ' ' && (!chars.length || chars[chars.length - 1] === ' ')) return;
+    chars.push(c); ni.push(i); no.push(o);
+  };
+  const copy = (from, to) => { for (let k = from; k < to; k++) emit(text[k], idx[k], off[k]); };
+  let last = 0, changed = false;
+  for (const m of text.matchAll(TIDY)) {
+    const from = m.index;
+    let to = from + m[0].length, keep = [from, from], gap = false;
+    if (m[1]) {
+      // Punctuation right after an address belongs to the sentence, not to the address.
+      const url = m[1].replace(/[.,;:!?)\]}'"]+$/, '');
+      const host = hostSpan(url);
+      if (!host) continue;
+      to = from + url.length;
+      keep = [from + host[0], from + host[1]];
+    } else if (m[3]) {
+      gap = true;
+    } else if (m[4]) {
+      keep = [from, from + 3];
+    } else if (m[5]) {
+      keep = [from, from + 1];
+    }
+    copy(last, from);
+    copy(keep[0], keep[1]);
+    if (gap) emit(' ', -1, 0);
+    last = to;
+    changed = true;
+  }
+  if (!changed) return src;
+  copy(last, text.length);
+  if (chars[chars.length - 1] === ' ') { chars.pop(); ni.pop(); no.pop(); }
+  return { text: chars.join(''), idx: Int32Array.from(ni), off: Int32Array.from(no) };
+}
+
 const segmenters = new Map();
 function segmenter(lang) {
   let s = segmenters.get(lang);
@@ -135,6 +194,7 @@ export function joiner(textSoFar) {
 /**
  * @typedef {object} Chunk
  * @property {string} text what is sent to the speech service
+ * @property {string} lang the language it is read in
  * @property {Text[]} nodes
  * @property {Int32Array} idx index into `nodes` per character (-1: inserted)
  * @property {Int32Array} off offset inside that node per character
@@ -147,11 +207,14 @@ export class Plan {
   /**
    * @param {import('./extract.js').BlockSource} source
    * @param {{ block: object, offset?: number } | null} start
-   * @param {string} lang
+   * @param {string} lang the language of the text as a whole
+   * @param {((block: object, text: string) => string) | null} langOf the language of one block,
+   *   when blocks in another language are to be read by a voice of their own
    */
-  constructor(source, start, lang) {
+  constructor(source, start, lang, langOf = null) {
     this.source = source;
     this.lang = lang;
+    this.langOf = langOf;
     this.chunks = [];
     this.pending = []; // pieces not yet placed in a chunk
     this.nextBlock = start?.block ?? null;
@@ -183,9 +246,10 @@ export class Plan {
       const from = Math.min(this.firstOffset, bt?.text.length ?? 0);
       this.firstOffset = 0;
       if (!bt) continue;
-      const pieces = packSentences(bt.text, sentenceRanges(bt.text, this.lang, from));
+      const lang = this.langOf?.(block, bt.text) || this.lang;
+      const pieces = packSentences(bt.text, sentenceRanges(bt.text, lang, from));
       if (!pieces.length) continue;
-      for (const p of pieces) this.pending.push({ block, bt, ...p });
+      for (const p of pieces) this.pending.push({ block, bt, lang, ...p });
       return true;
     }
     return false;
@@ -199,7 +263,8 @@ export class Plan {
       if (!this.pending.length && !this.#fill()) break;
       const next = this.pending[0];
       const add = units(next.bt.text, next.from, next.to);
-      if (size + add > MERGE_UNITS) break;
+      // One chunk is one request with one voice, so it never mixes languages.
+      if (next.lang !== taken[0].lang || size + add > MERGE_UNITS) break;
       taken.push(this.pending.shift());
       size += add;
     }
@@ -232,7 +297,7 @@ function assemble(pieces) {
     parts.push({ block: p.block, start, end: text.length, blockStart: p.from });
     for (const [s, e] of p.sentences) sentences.push([s - p.from + start, e - p.from + start]);
   }
-  return { text, nodes, idx: Int32Array.from(idx), off: Int32Array.from(off), parts, sentences };
+  return { text, lang: pieces[0].lang, nodes, idx: Int32Array.from(idx), off: Int32Array.from(off), parts, sentences };
 }
 
 /**
