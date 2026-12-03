@@ -1,0 +1,11 @@
+{
+  "extName": { "message": "Read Aloud (Edge voices)" },
+  "extDescription": { "message": "Reads web pages aloud in Chrome with Microsoft Edge's online neural voices: word-by-word highlighting, read a selection, start anywhere, adjustable speed." },
+  "actionTitle": { "message": "Read aloud" },
+  "cmdToggle": { "message": "Start / stop reading" },
+  "cmdPause": { "message": "Pause / resume" },
+  "cmdPrevSentence": { "message": "Previous sentence" },
+  "cmdNextSentence": { "message": "Next sentence" },
+  "cmdPrev": { "message": "Previous paragraph" },
+  "cmdNext": { "message": "Next paragraph" }
+}

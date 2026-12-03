@@ -84,6 +84,8 @@ svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
 .note[data-kind="error"] { color: var(--danger); }
 .link { color: var(--accent); font-weight: 600; padding: 0 2px; border-radius: 4px; white-space: nowrap; flex: none; }
 .link:hover { text-decoration: underline; }
+.link.start { align-self: flex-start; font-weight: 500; }
+.item:focus-visible { background: var(--hover); }
 .panel {
   width: 300px; max-width: calc(100vw - 16px); padding: 12px;
   background: var(--bg); border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 8px 28px rgba(0, 0, 0, 0.26);

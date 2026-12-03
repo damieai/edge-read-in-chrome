@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   cleanText: true, // links are shortened to their site name, emoji and rows of symbols are skipped
   hlColor: 'yellow',
   hlMode: 'both',
+  rememberPosition: true, // where reading stopped on a page is kept for the next visit (see positions.js)
   barPos: null,
 };
 

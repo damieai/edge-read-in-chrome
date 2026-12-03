@@ -1,4 +1,5 @@
-// End-to-end tests: the built extension in a real Chrome, talking to the real speech service.
+// End-to-end tests: the built extension in a real Chrome, talking to a local stand-in for the
+// speech service (test/live has a few that talk to the real one).
 // They check behaviour a user would notice — what is read, what is highlighted, what the
 // controls do — not internal structure.
 import assert from 'node:assert/strict';
@@ -97,7 +98,7 @@ test('speed changes apply at once, are re-synthesized natively ahead, and are re
   // beyond what the service can do natively (2x) the player adds the rest
   await p.content('__eraTest.reader.setRate(3, true)');
   await p.click('next');
-  await until(async () => { const a = await t.audio(); return a.session?.segs[0]?.rate === 2 && Math.abs(a.rate - 1.5) < 0.01; }, { message: '3x = 2x native + 1.5x player' });
+  await until(async () => { const a = await t.audio(); return a.session?.current?.rate === 2 && Math.abs(a.rate - 1.5) < 0.01; }, { message: '3x = 2x native + 1.5x player' });
   assert.equal((await p.content('chrome.storage.local.get("settings")')).settings.rate, 3);
   assert.equal(await p.bar('b.el.rateLabel.textContent'), '3.0×');
   await p.content('__eraTest.reader.setRate(1, true)');
@@ -284,7 +285,7 @@ test('the toolbar button starts reading in the frame that holds the selection, a
   await clickAction();
   await until(async () => (await t.audio()).session === null, { message: 'the second click to stop reading' });
   assert.equal(await t.sw(async (url) => chrome.action.getBadgeText({ tabId: (await chrome.tabs.query({})).find((x) => x.url === url).id }), p.page.url()), '');
-}));
+}, { loaded: false })); // (neither frame had the content script before the click)
 
 test('starting in another tab stops the first one; closing the reading tab stops the audio', () => t.withPage('article.html', async (a) => {
   await a.start();
@@ -314,23 +315,4 @@ test('reading resumes where it was after Chrome closes the idle audio document',
   await p.playing();
   const h = await p.reading();
   assert.equal(h.wordIn, 'p2', 'continues in the paragraph it was paused in');
-}));
-
-test('when the speech service is unreachable the toolbar says so, and retry recovers', () => t.withPage('article.html', async (p) => {
-  // Audio for this page may still be in the engine's replay cache from an earlier test.
-  await (await t.offscreen())?.evaluate(() => __engine.cache.clear());
-  await t.sw(() => chrome.declarativeNetRequest.updateSessionRules({ addRules: [{ id: 99, priority: 9, action: { type: 'block' }, condition: { requestDomains: ['speech.platform.bing.com'], resourceTypes: ['websocket'] } }] }));
-  try {
-    await p.start();
-    await until(async () => (await p.state()).state === 'error', { message: 'the error state', timeout: 30000 });
-    assert.equal(await p.bar('b.el.note.hidden'), false);
-    assert.match(await p.bar('b.el.noteText.textContent'), /朗读中断：连不上语音服务。请先检查网络/, 'says in Chinese what is wrong and what to do');
-    assert.equal(await p.bar('b.el.retry.hidden'), false);
-  } finally {
-    await t.sw(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [99] }));
-  }
-  await p.click('retry');
-  await p.playing();
-  assert.ok((await p.reading()).word);
-  assert.equal(await p.bar('b.el.note.hidden'), true);
 }));

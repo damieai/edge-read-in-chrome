@@ -1,6 +1,6 @@
 {
   "name": "edge-read-in-chrome",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Chrome extension that reproduces Microsoft Edge's Read Aloud using the Edge online neural voices",
   "type": "module",
@@ -9,11 +9,13 @@
     "watch": "node scripts/build.mjs --watch",
     "test": "node --test \"test/unit/*.test.mjs\"",
     "probe": "node scripts/probe.mjs",
-    "e2e": "npm run build && node --test --test-concurrency=1 \"test/e2e/*.test.mjs\""
+    "e2e": "node --test --test-concurrency=1 \"test/e2e/*.test.mjs\"",
+    "e2e:live": "node --test --test-concurrency=1 \"test/live/*.test.mjs\""
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
     "puppeteer": "^25.19.0",
+    "ws": "^8.23.1",
     "yauzl": "^3.4.0"
   }
 }

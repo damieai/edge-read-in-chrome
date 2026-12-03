@@ -1,16 +1,19 @@
-// Shared plumbing for the end-to-end tests: a Chrome for Testing instance with the built
-// extension loaded, a local server for the fixture pages, and ways to look inside the three
-// places the extension runs (service worker, offscreen document, content script world).
+// Shared plumbing for the end-to-end tests: a Chrome for Testing instance with a test build of
+// the extension loaded, a local stand-in for the speech service (fake-service.mjs), a local
+// server for the fixture pages, and ways to look inside the three places the extension runs
+// (service worker, offscreen document, content script world).
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer';
+import { buildExtension } from '../../scripts/build.mjs';
+import { startFakeService } from './fake-service.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const dist = path.join(root, 'dist');
 const fixtures = path.join(root, 'test/fixtures');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.pdf': 'application/pdf' };
 
 let pageCount = 0;
 
@@ -27,7 +30,13 @@ export async function until(fn, { timeout = 15000, interval = 100, message = 'co
   }
 }
 
-export async function launch() {
+/**
+ * @param {{ live?: boolean, lang?: string }} [options] `live`: talk to Microsoft's real service
+ *   instead of the stand-in (the smoke tests in test/live); `lang`: the browser's language
+ */
+export async function launch({ live = false, lang = 'zh-CN' } = {}) {
+  const service = live ? null : await startFakeService();
+  const dist = await mkdtemp(path.join(os.tmpdir(), 'era-e2e-'));
   const server = http.createServer(async (req, res) => {
     try {
       const file = path.join(fixtures, path.normalize(new URL(req.url, 'http://x').pathname));
@@ -39,17 +48,32 @@ export async function launch() {
       res.writeHead(404).end('not found');
     }
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
-
-  // ERA_CHROME_LIBS: extra shared-library directory for machines where Chrome's system
-  // dependencies (libnss3 etc.) are not installed globally.
-  const env = { ...process.env, LD_LIBRARY_PATH: [process.env.ERA_CHROME_LIBS, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') };
-  const browser = await puppeteer.launch({
-    headless: true, pipe: true, enableExtensions: [dist], env,
-    args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--window-size=1100,800'],
-    defaultViewport: { width: 1100, height: 800 },
-  });
+  let browser = null;
+  /** Everything started here has to be stopped again, or the test process never exits. */
+  const cleanup = async () => {
+    await browser?.close().catch(() => {});
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    await service?.close();
+    await rm(dist, { recursive: true, force: true });
+  };
+  let base;
+  try {
+    await buildExtension({ outdir: dist, test: true, ttsOrigin: service?.origin ?? '', quiet: true });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    base = `http://127.0.0.1:${server.address().port}`;
+    // ERA_CHROME_LIBS: extra shared-library directory for machines where Chrome's system
+    // dependencies (libnss3 etc.) are not installed globally.
+    const env = { ...process.env, LANGUAGE: lang.replace('-', '_'), LD_LIBRARY_PATH: [process.env.ERA_CHROME_LIBS, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') };
+    browser = await puppeteer.launch({
+      headless: true, pipe: true, enableExtensions: [dist], env,
+      args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--window-size=1100,800', `--lang=${lang}`],
+      defaultViewport: { width: 1100, height: 800 },
+    });
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
 
   const worker = async () => {
     const target = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('service-worker.js'), { timeout: 15000 });
@@ -70,14 +94,20 @@ export async function launch() {
     return page.evaluate(() => {
       const a = document.getElementById('audio');
       const s = globalThis.__engine.s;
+      const segs = s?.segs.map((g) => ({ id: g.id, index: g.index, rate: g.rate, base: g.base, end: g.end, words: g.words.length }));
       return {
         time: a.currentTime, paused: a.paused, rate: a.playbackRate, ended: a.ended, hasSrc: !!a.getAttribute('src'),
-        session: s && { gen: s.gen, voice: s.voice, targetRate: s.targetRate, segs: s.segs.map((g) => ({ id: g.id, index: g.index, rate: g.rate, base: g.base, end: g.end, words: g.words.length })) },
+        session: s && { gen: s.gen, voice: s.voice, targetRate: s.targetRate, failing: !!s.failure, segs, current: segs.findLast((g) => g.base !== null && g.base <= a.currentTime + 0.05) ?? null },
       };
     });
   };
 
-  const open = async (file) => {
+  /**
+   * Opens a fixture page in a new tab.
+   * @param {{ loaded?: boolean }} [options] `loaded: false` leaves the page as a visitor's is
+   *   before reading is first asked for: with the stub only, not the content script itself
+   */
+  const open = async (file, { loaded = true } = {}) => {
     const page = await browser.newPage();
     const client = await page.createCDPSession();
     const contexts = [];
@@ -91,6 +121,11 @@ export async function launch() {
     // A unique URL per page, so a tab can be found by its URL from the service worker.
     await page.goto(`${base}/${file}?page=${++pageCount}`, { waitUntil: 'load' });
     await page.bringToFront();
+    /** Runs a function in the service worker with this page's tab as its first argument. */
+    const withTab = (fn, ...args) => sw(new Function('url', '...args', `return chrome.tabs.query({}).then((tabs) => (${fn})(tabs.find((t) => t.url === url), ...args));`), page.url(), ...args);
+    // Most tests look into the content script before reading starts, so it is loaded up front
+    // (by the service worker's own means); what a fresh page does is tested with `loaded: false`.
+    if (loaded) await withTab((tab) => __sw.ensureContent(tab.id, [0]));
 
     /** Evaluates an expression in the content script's world of a frame (default: top frame). */
     const content = async (expression, frame = page.mainFrame()) => {
@@ -112,7 +147,8 @@ export async function launch() {
       return { word: read('era-word', 'era-word-dark'), sentence: read('era-sentence', 'era-sentence-dark'), wordIn: el?.id ?? null, wordOffset: first?.startOffset ?? null };
     });
     const state = () => content('({ active: __eraTest.reader.active, state: __eraTest.reader.state, lang: __eraTest.reader.lang, voice: __eraTest.reader.voice, gen: __eraTest.reader.gen, index: __eraTest.reader.cur?.index, char: __eraTest.reader.cur?.char })');
-    const start = (mode = 'auto', frameId = 0) => command({ type: 'cmd', cmd: 'start', mode }, frameId);
+    /** Starts reading the way the toolbar button, a shortcut or the context menu do. */
+    const start = (mode = 'auto', frameId = 0) => withTab((tab, mode, frameId) => __sw.start(tab, mode, frameId), mode, frameId);
     const playing = () => until(async () => (await state()).state === 'playing', { message: 'playback to start' });
     /** Waits until a word is highlighted and returns what is highlighted. */
     const reading = (frame) => until(async () => { const h = await highlights(frame); return h.word ? h : null; }, { message: 'a highlighted word' });
@@ -131,15 +167,22 @@ export async function launch() {
       const b = r.getBoundingClientRect();
       return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
     }, id, offset);
-    return { page, content, command, highlights, state, start, playing, reading, chunks, bar, click, pointIn };
+    return { page, content, command, withTab, highlights, state, start, playing, reading, chunks, bar, click, pointIn };
   };
 
   /** Opens a fixture, runs the test body, and always stops reading and closes the tab afterwards. */
-  const withPage = async (file, body) => {
-    const p = await open(file);
+  let pagesOpen = 0;
+  const withPage = async (file, body, options) => {
+    // Every test starts with a new audio document. Chrome closes that document after 30 seconds
+    // in which it played nothing audible — which is always the case here, as the stand-in's audio
+    // is silence (and a headless browser has no sound output anyway) — and a test that happens
+    // to be running at that moment would see its reading interrupted. No test takes 30 seconds.
+    if (!pagesOpen++) await sw(async () => { if (await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument(); });
+    const p = await open(file, options);
     try {
       await body(p);
     } finally {
+      pagesOpen--;
       if (!p.page.isClosed()) {
         await p.command({ type: 'cmd', cmd: 'stop' }).catch(() => {});
         await p.page.close();
@@ -147,26 +190,30 @@ export async function launch() {
     }
   };
 
-  const close = async () => {
-    await browser.close();
-    await new Promise((r) => server.close(r));
-  };
-  return { browser, base, sw, offscreen, audio, open, withPage, close };
+  const close = cleanup;
+  return { browser, base, dist, service, sw, offscreen, audio, open, withPage, close };
 }
 
 /**
  * A browser session that is only launched when a test first needs it, so a run that filters
  * out every test of a file starts (and has to stop) nothing.
  */
-export function session() {
+export function session(options) {
   let launched = null;
-  const get = () => (launched ??= launch());
+  const get = () => (launched ??= launch(options));
   return {
-    withPage: async (file, body) => (await get()).withPage(file, body),
+    /** The stand-in speech service, to look at what was requested and to make it fail. */
+    service: async () => (await get()).service,
+    withPage: async (file, body, options) => (await get()).withPage(file, body, options),
     sw: async (fn, ...args) => (await get()).sw(fn, ...args),
     audio: async () => (await get()).audio(),
     offscreen: async () => (await get()).offscreen(),
     newPage: async () => (await get()).browser.newPage(),
+    /** Runs a function in the audio document with the engine as its first argument. */
+    engine: async (fn, ...args) => (await (await get()).offscreen())?.evaluate(new Function('...args', `return (${fn})(__engine, ...args);`), ...args) ?? null,
+    browser: async () => (await get()).browser,
+    base: async () => (await get()).base,
+    dist: async () => (await get()).dist,
     close: async () => { if (launched) await (await launched).close(); },
   };
 }
