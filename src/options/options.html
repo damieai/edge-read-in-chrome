@@ -1,0 +1,61 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="optionsTitle"></title>
+    <style>
+      :root { color-scheme: light dark; --muted: #5f6368; --line: rgba(0, 0, 0, 0.14); --accent: #1677e0; }
+      @media (prefers-color-scheme: dark) { :root { --muted: #a6a8ad; --line: rgba(255, 255, 255, 0.18); --accent: #6cb0ff; } }
+      body { margin: 0 auto; padding: 28px 20px 48px; max-width: 620px; font: 14px/1.6 system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      h1 { margin: 0; font-size: 20px; }
+      h2 { margin: 28px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 15px; }
+      p { margin: 4px 0; }
+      .muted { color: var(--muted); font-size: 13px; }
+      label.check { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; cursor: pointer; }
+      label.check input { margin: 5px 0 0; accent-color: var(--accent); }
+      .row { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+      .row > .name { width: 7em; flex: none; }
+      .row input[type="range"] { flex: 1; max-width: 320px; accent-color: var(--accent); }
+      .row output { min-width: 3.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .choices { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+      .choices label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+      .choices input { margin: 0; accent-color: var(--accent); }
+      .dot { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line); }
+      .dot.yellow { background: #ffcf33; } .dot.green { background: #7ddc8c; } .dot.blue { background: #8cc4ff; } .dot.pink { background: #ff9ec4; }
+      button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+      button:hover { border-color: var(--accent); color: var(--accent); }
+      button:disabled { opacity: 0.5; cursor: default; border-color: var(--line); color: inherit; }
+      table { border-collapse: collapse; margin: 4px 0 10px; }
+      td { padding: 3px 18px 3px 0; }
+      kbd { font: inherit; padding: 0 6px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); }
+    </style>
+  </head>
+  <body>
+    <h1 data-i18n="optionsTitle"></h1>
+    <p class="muted" data-i18n="optionsSaved"></p>
+
+    <h2 data-i18n="sectionReading"></h2>
+    <div class="row"><span class="name" data-i18n="speed"></span><input id="rate" type="range" min="0.5" max="3" step="0.1" /><output id="rateValue"></output></div>
+    <div class="row"><span class="name" data-i18n="volume"></span><input id="volume" type="range" min="0" max="100" step="5" /><output id="volumeValue"></output></div>
+    <label class="check"><input id="autoScroll" type="checkbox" /><span data-i18n="optAutoScroll"></span></label>
+    <label class="check"><input id="autoLang" type="checkbox" /><span data-i18n="optAutoLang"></span></label>
+    <label class="check"><input id="cleanText" type="checkbox" /><span data-i18n="optCleanText"></span></label>
+    <label class="check"><input id="readCode" type="checkbox" /><span data-i18n="optReadCode"></span></label>
+
+    <h2 data-i18n="sectionHighlight"></h2>
+    <div class="row"><span class="name" data-i18n="highlight"></span><div id="hlColor" class="choices"></div></div>
+    <div class="row"><span class="name" data-i18n="highlightStyle"></span><div id="hlMode" class="choices"></div></div>
+
+    <h2 data-i18n="sectionPositions"></h2>
+    <label class="check"><input id="rememberPosition" type="checkbox" /><span data-i18n="optRemember"></span></label>
+    <div class="row"><span id="positionsCount"></span><button id="clearPositions" type="button" data-i18n="clearPositions"></button></div>
+    <p class="muted" data-i18n="positionsNote"></p>
+
+    <h2 data-i18n="sectionShortcuts"></h2>
+    <table id="shortcuts"></table>
+    <button id="changeShortcuts" type="button" data-i18n="changeShortcuts"></button>
+
+    <script src="options.js"></script>
+  </body>
+</html>

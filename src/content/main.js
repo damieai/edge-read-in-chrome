@@ -1,8 +1,10 @@
-// Content script entry: one per frame. Wires the reader of this frame to the toolbar (which
-// always lives in the top frame) and to the commands coming from the service worker.
-import { BAR_HOST_ID } from '../shared/constants.js';
+// Content script entry: one per frame, loaded by the service worker when reading is first asked
+// for in a page. Wires the reader of this frame to the toolbar (which always lives in the top
+// frame) and to the commands coming from the service worker.
+import { BAR_HOST_ID, TEST_BUILD } from '../shared/constants.js';
 import { Bar, expectedInsets } from './bar/bar.js';
-import { caretAt, caretIsNear, Reader } from './reader.js';
+import { caretAt, caretIsNear, lastPoint, watchContextMenu } from './point.js';
+import { Reader } from './reader.js';
 
 function boot() {
   const isTop = window.top === window;
@@ -34,16 +36,12 @@ function boot() {
 
   const reader = new Reader(ui);
   // Handle for the end-to-end tests (this global is only visible to the extension's own scripts).
-  globalThis.__eraTest = { reader, bar: getBar };
+  if (TEST_BUILD) globalThis.__eraTest = { reader, bar: getBar };
 
-  // Remember where the context menu was opened, for "read aloud from here".
-  let point = null;
-  const onContextMenu = (ev) => {
-    const pos = caretAt(ev.clientX, ev.clientY);
-    const near = caretIsNear(pos, ev.clientY);
-    point = { node: near ? pos.node : ev.target, offset: near ? pos.offset : 0, near, target: ev.target, at: Date.now() };
-  };
-  document.addEventListener('contextmenu', onContextMenu, true);
+  // Where the context menu is opened is noted for "read aloud from here". Normally the stub has
+  // been doing that since the page loaded; in a page from before the extension was installed
+  // this starts it.
+  watchContextMenu();
 
   // Alt+click while reading: continue from the sentence under the pointer.
   const onClick = (ev) => {
@@ -66,7 +64,7 @@ function boot() {
         sendResponse({ ok: true });
         return;
       case 'cmd':
-        if (msg.cmd === 'start') reader.start(msg.mode ?? 'auto', point && Date.now() - point.at < 300000 ? point : null);
+        if (msg.cmd === 'start') reader.start(msg.mode ?? 'auto', lastPoint());
         else if (msg.cmd === 'stop') reader.stop();
         else if (msg.cmd === 'pause') reader.toggle();
         else if (msg.cmd === 'next') reader.next();
@@ -113,14 +111,13 @@ function boot() {
   return function dispose() {
     reader.destroy();
     bar?.hide();
-    document.removeEventListener('contextmenu', onContextMenu, true);
     window.removeEventListener('click', onClick, true);
     window.removeEventListener('pagehide', onPageHide);
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch { /* its extension context is gone */ }
   };
 }
 
-// The script can arrive more than once: the service worker injects it again when a tab doesn't
+// The script can arrive more than once: the service worker loads it again when a frame doesn't
 // answer, which is what happens to tabs that were open while the extension was reloaded or
 // updated (their old copy is dead). The newest copy always replaces the previous one.
 if (document.documentElement) {

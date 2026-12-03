@@ -74,3 +74,12 @@ export async function clearPosition(href) {
     await chrome.storage.local.set({ [KEY]: all });
   } catch { /* extension reloaded */ }
 }
+
+/** How many pages have a remembered position. */
+export async function countPositions() {
+  try { return Object.keys(prune(await readAll())).length; } catch { return 0; }
+}
+
+export async function clearAllPositions() {
+  try { await chrome.storage.local.remove(KEY); } catch { /* extension reloaded */ }
+}

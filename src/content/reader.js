@@ -2,13 +2,15 @@
 // starts, hands text to the engine chunk by chunk, and turns the engine's timeline back into
 // highlights. The engine can be restarted from here at any time (jumping, changing voice,
 // recovering after the audio document was closed).
+import { t } from '../shared/i18n.js';
 import { blockLanguage, detectLanguage, langKey, pickVoice } from '../shared/lang.js';
 import { clearPosition, describePosition, loadPosition, matchPosition, savePosition } from '../shared/positions.js';
-import { loadSettings, MAX_RECENT_VOICES, saveSettings } from '../shared/settings.js';
+import { DEFAULT_SETTINGS, loadSettings, MAX_RECENT_VOICES, saveSettings } from '../shared/settings.js';
 import { Plan, rangesFor, sentenceRanges, units } from './chunker.js';
 import { BlockSource, blockOffsetOf, pickRoot } from './extract.js';
 import { Follower, Highlighter, isDarkBackground } from './highlight.js';
 import { Outline } from './outline.js';
+import { caretAt, caretIsNear } from './point.js';
 
 const send = (msg) => chrome.runtime.sendMessage({ ...msg, to: 'sw' });
 const newGen = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -16,39 +18,12 @@ const RESTART_BLOCK_AFTER_MS = 2000; // "previous" restarts the current paragrap
 const RESTART_SENTENCE_AFTER_MS = 1500; // ...and "previous sentence" the current sentence
 const SAVE_POSITION_EVERY_MS = 4000;
 const OFFER_RESUME_FOR_MS = 15000;
-const SETTING_KEYS = ['autoScroll', 'readCode', 'autoLang', 'cleanText', 'hlColor', 'hlMode'];
+const SETTING_KEYS = ['autoScroll', 'readCode', 'autoLang', 'cleanText', 'hlColor', 'hlMode', 'rememberPosition'];
+const SEEK_LEAD = 0.06; // seconds of audio before a word's start that a jump inside the buffer begins at
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Speech units (see chunker.js) a voice gets through per second at 1×, until real audio has been measured.
 const defaultPace = (lang) => (['zh', 'ja', 'ko'].includes(lang.split('-')[0]) ? 10 : 15);
 const incognito = () => !!globalThis.chrome?.extension?.inIncognitoContext;
-
-/** Text position under a viewport point. */
-export function caretAt(x, y) {
-  try {
-    if (document.caretPositionFromPoint) {
-      const p = document.caretPositionFromPoint(x, y);
-      return p ? { node: p.offsetNode, offset: p.offset } : null;
-    }
-    const r = document.caretRangeFromPoint?.(x, y);
-    return r ? { node: r.startContainer, offset: r.startOffset } : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Whether a caret position really is at height `y` (and not just the nearest text to an empty spot). */
-export function caretIsNear(pos, y, tolerance = 28) {
-  if (!pos || pos.node.nodeType !== 3) return false;
-  try {
-    const r = document.createRange();
-    r.setStart(pos.node, pos.offset);
-    r.collapse(true);
-    const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
-    if (!rect || (!rect.height && !rect.top)) return true;
-    return y >= rect.top - tolerance && y <= rect.bottom + tolerance;
-  } catch {
-    return false;
-  }
-}
 
 export class Reader {
   /**
@@ -79,6 +54,12 @@ export class Reader {
     this.endTimer = this.noticeTimer = this.saveTimer = 0;
     this.positionDirty = false;
     this.hiddenChecks = 0;
+    this.pageRoot = null; // the main content of the page, once it has been looked for
+    this.jumps = 0; // counts jumps, so one that is overtaken while it waits for the engine gives way
+    this.seekSeq = 0; // counts the jumps made inside the buffered audio, to tell the engine's reports from before one apart
+    this.landing = null; // where on the timeline the word begins that the last such jump went to
+    this.retrying = false;
+    this.onStorage = (changes, area) => this.#settingsChanged(changes, area);
     this.onVisibility = () => { if (this.active) { this.#render(); this.#loop(); } };
     document.addEventListener('visibilitychange', this.onVisibility);
   }
@@ -100,6 +81,7 @@ export class Reader {
     const [settings, saved] = await Promise.all([loadSettings(), mode === 'auto' && !incognito() ? loadPosition(location.href) : null]);
     if (attempt !== this.starting) return;
     this.settings = settings;
+    this.pageRoot = null;
     this.follower.enabled = settings.autoScroll;
     this.highlighter.color = settings.hlColor;
     this.highlighter.mode = settings.hlMode;
@@ -141,7 +123,7 @@ export class Reader {
       this.plan = null;
       const pdf = document.contentType === 'application/pdf' || !!document.querySelector('embed[type="application/pdf"]');
       this.ui.update({ state: 'ended', error: '', progress: null, remaining: null });
-      this.#notice(pdf ? 'Chrome 的 PDF 查看器不向扩展开放文字，PDF 读不了' : '没有找到可以朗读的文字');
+      this.#notice(t(pdf ? 'noticePdf' : 'noticeNoText'));
       setTimeout(() => { if (attempt === this.starting && !this.plan) this.stop(); }, pdf ? 6000 : 3500);
       return;
     }
@@ -158,7 +140,7 @@ export class Reader {
     });
     this.follower.resume();
     // Reading the page from wherever it happens to start: offer the place it stopped at last time.
-    this.seek = mode === 'auto' && !range ? saved : null;
+    this.seek = mode === 'auto' && !range && settings.rememberPosition ? saved : null;
     this.#launch(this.#plan(at.source, at));
   }
 
@@ -184,6 +166,7 @@ export class Reader {
     if (!this.active) {
       this.active = true;
       this.follower.attach();
+      try { chrome.storage.onChanged.addListener(this.onStorage); } catch { /* extension reloaded */ }
       this.watchdog = setInterval(() => this.#watch(), 2000);
     }
     this.ui.show();
@@ -195,7 +178,9 @@ export class Reader {
   }
 
   #pageSource() {
-    return new BlockSource({ root: pickRoot(document), semantic: true, readCode: this.settings.readCode, clean: this.settings.cleanText });
+    // Telling the main content from the rest means measuring the whole page: once per reading is enough.
+    if (!this.pageRoot?.isConnected) this.pageRoot = pickRoot(document);
+    return new BlockSource({ root: this.pageRoot, semantic: true, readCode: this.settings.readCode, clean: this.settings.cleanText });
   }
 
   /** Reads anything the user points at, even parts that page-wide reading skips. */
@@ -209,8 +194,9 @@ export class Reader {
    */
   #locate(node, offset, exact) {
     if (node.nodeType !== 3) return this.#locateElement(node.childNodes?.[offset] ?? node);
-    const candidates = [this.plan?.source, this.#pageSource(), this.#openSource()].filter(Boolean);
-    const source = candidates.find((s) => !s.limit && s.reaches(node)) ?? candidates.at(-1);
+    const reaches = (candidate) => (candidate && !candidate.limit && candidate.reaches(node) ? candidate : null);
+    // (the text being read is the likeliest place, and staying in it lets a jump reuse audio that is already here)
+    const source = reaches(this.plan?.source) ?? reaches(this.#pageSource()) ?? this.#openSource();
     const block = source.blockAround(node);
     const bt = block && source.text(block);
     if (!bt) return null;
@@ -266,6 +252,7 @@ export class Reader {
 
   #launch(plan) {
     this.plan = plan;
+    this.jumps++;
     this.gen = newGen();
     this.segs = [];
     this.segById = new Map();
@@ -283,10 +270,13 @@ export class Reader {
     this.hiddenChecks = 0;
     this.href = location.href;
     this.lastClockAt = Date.now();
+    this.seekSeq = 0;
+    this.landing = null;
+    this.retrying = false;
     this.state = 'buffering';
     this.highlighter.clear();
     clearTimeout(this.endTimer);
-    this.ui.update({ state: 'buffering', error: '', errorKind: '' });
+    this.ui.update({ state: 'buffering', error: '', errorKind: '', retrying: false });
     this.#notice('');
     // "Until the end of this paragraph" follows a jump to another paragraph.
     if (this.sleep?.kind === 'block') this.sleep.block = plan.chunk(0)?.parts[0].block ?? this.sleep.block;
@@ -301,7 +291,7 @@ export class Reader {
   #engineFailed(message) {
     if (!chrome.runtime?.id) return this.stop(false); // the extension was reloaded under us
     this.state = 'error';
-    this.ui.update({ state: 'error', error: message || '', errorKind: 'engine' });
+    this.ui.update({ state: 'error', error: message || '', errorKind: 'engine', retrying: false });
   }
 
   /** Shows a line of text under the toolbar, optionally with a button ({ label, name }) and for a limited time. */
@@ -344,7 +334,7 @@ export class Reader {
     if (at.block.nodes[0] === this.origin.block.nodes[0] && at.offset === (this.origin.offset ?? 0)) return;
     this.savedAt = at;
     const snippet = saved.sentence.length > 16 ? `${saved.sentence.slice(0, 16)}…` : saved.sentence;
-    this.#notice(`上次读到：“${snippet}”`, { label: '从那里继续', name: 'resumeSaved' }, OFFER_RESUME_FOR_MS);
+    this.#notice(t('noticeResume', snippet), { label: t('resumeThere'), name: 'resumeSaved' }, OFFER_RESUME_FOR_MS);
   }
 
   #resumeSaved() {
@@ -361,7 +351,7 @@ export class Reader {
     if (!at) return;
     const remaining = at.left / ((this.pace || defaultPace(this.lang)) * this.settings.rate);
     // (the toolbar shows whole percents and minutes: skip updates it would not show)
-    const key = `${Math.round(at.fraction * 200)}:${Math.round(remaining / 20)}`;
+    const key = `${Math.round(at.fraction * 200)}:${Math.round(remaining / 20)}:${this.settings.rate}`;
     if (key === this.progressKey) return;
     this.progressKey = key;
     this.ui.update({ progress: at.fraction, remaining });
@@ -417,21 +407,27 @@ export class Reader {
         for (const g of this.segs) if (g.id > msg.after) this.segById.delete(g.id);
         this.segs = this.segs.filter((g) => g.id <= msg.after);
         break;
-      case 'clock':
-        this.clock = { pos: msg.pos, rate: msg.rate, wall: msg.wall, state: msg.state };
+      case 'clock': {
         this.lastClockAt = Date.now();
+        // A report from before the last jump inside the buffer says where the audio was, not where it is.
+        if ((msg.seq ?? 0) < this.seekSeq) return {};
+        this.clock = { pos: msg.pos, rate: msg.rate, wall: msg.wall, state: msg.state };
         if (msg.slept && this.sleep?.kind === 'time') {
           this.sleep = null;
           this.ui.update({ sleep: null });
-          this.#notice('定时已到，朗读已暂停');
+          this.#notice(t('noticeSleepTime'));
           this.#savePosition();
         }
-        if (msg.state !== this.state) {
+        const retrying = msg.state === 'error' && !!msg.retrying;
+        if (msg.state !== this.state || retrying !== this.retrying) {
+          const changed = msg.state !== this.state;
           this.state = msg.state;
-          this.ui.update({ state: msg.state, error: msg.error ?? '', errorKind: msg.errorKind ?? '' });
-          if (msg.state === 'ended') this.#finished();
+          this.retrying = retrying;
+          this.ui.update({ state: msg.state, error: msg.error ?? '', errorKind: msg.errorKind ?? '', retrying });
+          if (changed && msg.state === 'ended') this.#finished();
         }
         break;
+      }
       case 'media':
         if (msg.action === 'play' || msg.action === 'pause') this.toggle();
         else if (msg.action === 'nexttrack') this.next();
@@ -460,8 +456,14 @@ export class Reader {
 
   #render() {
     if (!this.active || this.state === 'ended') return;
-    const pos = this.position();
+    let pos = this.position();
     if (pos === null) return;
+    // Right after a jump the audio is in the short lead-in before the word that was jumped to:
+    // that word is the one being read, not the end of whatever comes before it.
+    if (this.landing !== null) {
+      if (pos < this.landing && pos > this.landing - 0.5) pos = this.landing + 0.001;
+      else this.landing = null;
+    }
     let seg = null;
     for (const g of this.segs) {
       if (g.base <= pos + 0.005) seg = g; else break;
@@ -516,7 +518,7 @@ export class Reader {
     this.here = { block: part.block, text: bt.text, offset, end: offset + Math.max(0, to - from) };
     this.#showProgress();
     // Only whole-page reading is remembered, not a selection that was read once.
-    if (this.plan.source.limit || incognito()) return;
+    if (this.plan.source.limit || incognito() || !this.settings.rememberPosition) return;
     this.positionDirty = true;
     this.saveTimer ||= setTimeout(() => this.#savePosition(), SAVE_POSITION_EVERY_MS);
   }
@@ -655,9 +657,64 @@ export class Reader {
     if (at) this.#jump(at);
   }
 
-  #jump(at) {
+  /**
+   * Continues reading from another place. When the audio for that place is still in the
+   * engine's buffer (the sentences around the one being read usually are), playback simply moves
+   * there, at once; otherwise the engine starts over from there, which takes a new request.
+   */
+  async #jump(at) {
     this.follower.resume();
+    const hit = this.#findBuffered(at);
+    if (!hit) return this.#launch(this.#plan(at.source, at));
+    const jump = ++this.jumps, gen = this.gen, seq = ++this.seekSeq;
+    // The page moves on at once (a second jump right after this one starts from the new place)…
+    this.#follow(hit);
+    const sought = await send({ type: 'ctl', gen, action: 'seek', pos: hit.pos, seq }).then((r) => r?.sought === true, () => false);
+    // …and only if the engine no longer has that audio after all is it asked to start over.
+    if (sought || jump !== this.jumps || gen !== this.gen || !this.active) return;
     this.#launch(this.#plan(at.source, at));
+  }
+
+  /** Where on the audio timeline the text at `at` is, if the current session has already received it. */
+  #findBuffered(at) {
+    if (!this.plan || at.source !== this.plan.source || !['playing', 'buffering', 'paused'].includes(this.state)) return null;
+    const first = at.block.nodes[0], offset = at.offset ?? 0;
+    let hit = null;
+    for (const seg of this.segs) {
+      if (seg.base == null || !seg.words.length) continue;
+      const chunk = this.plan.chunk(seg.index);
+      const part = chunk?.parts.find((p) => p.block.nodes[0] === first && p.blockStart <= offset && offset < p.blockStart + (p.end - p.start));
+      if (!part) continue;
+      const char = part.start + (offset - part.blockStart);
+      if ((seg.charOffset ?? 0) > char) continue;
+      const i = seg.words.findIndex((w) => w[1] > char);
+      // (no word there: its audio has not arrived yet, or the service timed no word near that spot)
+      if (i === -1 || seg.words[i][0] - char > 12) continue;
+      const word = seg.words[i], before = seg.words[i - 1];
+      // (playback starts a moment before the word, so its onset is not clipped: `pos`; the word itself begins at `at`)
+      hit = { seg, part, char, at: seg.base + word[2], pos: seg.base + Math.min(word[2], Math.max(before ? before[3] : 0, word[2] - SEEK_LEAD)) };
+    }
+    return hit;
+  }
+
+  /** Playback is being moved to `hit`: follow the audio from there. */
+  #follow(hit) {
+    this.cur = { index: hit.seg.index, char: hit.char };
+    // (stands still at the new place until the engine reports from there)
+    this.clock = { pos: hit.pos, rate: this.clock?.rate ?? 1, wall: Date.now(), state: 'buffering' };
+    this.landing = hit.at;
+    this.shownKey = this.sentenceKey = '';
+    this.hint = this.blockSince = this.resumeAt = null;
+    this.sentenceSince = Date.now();
+    this.hiddenChecks = 0;
+    if (this.sleep?.kind === 'block') this.sleep.block = hit.part.block;
+    if (this.state === 'paused') {
+      this.state = 'buffering';
+      this.ui.update({ state: 'buffering' });
+    }
+    this.#notice('');
+    this.#render();
+    this.#loop();
   }
 
   /** Reads again from where this reading began (after it ended). */
@@ -713,7 +770,7 @@ export class Reader {
     }
     send({ type: 'ended', gen: this.gen }).catch(() => {}); // nothing is playing any more: the badge goes
     this.ui.update({ progress: 1, remaining: null });
-    this.#notice(selection ? '选中的内容读完了' : '读完了');
+    this.#notice(t(selection ? 'noticeSelectionDone' : 'noticeDone'));
     this.#lingerThenClose();
   }
 
@@ -749,7 +806,7 @@ export class Reader {
     // (hidden has to be seen twice in a row: pages do hide things for a moment while they rearrange)
     this.hiddenChecks = !gone && block.el.checkVisibility?.() === false ? this.hiddenChecks + 1 : 0;
     if (!gone && this.hiddenChecks < 2) return false;
-    this.#halt('页面内容已经变了，朗读已停止');
+    this.#halt(t('noticeChanged'));
     return true;
   }
 
@@ -759,26 +816,27 @@ export class Reader {
     this.resumeAt = { source: this.plan.source, block: part.block, offset: part.blockStart };
     this.ui.update({ sleep: null });
     this.pause();
-    this.#notice('这一段读完了，朗读已暂停');
+    this.#notice(t('noticeSleepBlock'));
   }
 
   // ---- settings
 
-  async setRate(rate, final = true) {
+  /** @param {boolean} save false when the new value comes from the stored settings themselves */
+  async setRate(rate, final = true, save = true) {
     if (!this.active) return;
     this.settings.rate = rate;
     this.ui.update({ rate });
     this.#showProgress();
-    if (final) saveSettings({ rate });
+    if (final && save) saveSettings({ rate });
     const alive = await this.#ctl('rate', { rate, final });
     if (!alive && final && (this.state === 'playing' || this.state === 'buffering')) this.#replan();
   }
 
-  async setVolume(volume, final = true) {
+  async setVolume(volume, final = true, save = true) {
     if (!this.active) return;
     this.settings.volume = volume;
     this.ui.update({ volume });
-    if (final) saveSettings({ volume });
+    if (final && save) saveSettings({ volume });
     await this.#ctl('volume', { volume }); // an engine that is not running gets it with the next "play"
   }
 
@@ -794,10 +852,11 @@ export class Reader {
     if (this.plan) this.#replan(); // choosing a voice plays it right away
   }
 
-  setSetting(key, value) {
+  /** @param {boolean} save false when the new value comes from the stored settings themselves */
+  setSetting(key, value, save = true) {
     if (!this.settings || !SETTING_KEYS.includes(key)) return;
     this.settings[key] = value;
-    saveSettings({ [key]: value });
+    if (save) saveSettings({ [key]: value });
     this.ui.update({ [key]: value });
     if (key === 'autoScroll') {
       this.follower.enabled = value;
@@ -806,10 +865,26 @@ export class Reader {
       this.highlighter.mode = this.settings.hlMode;
       this.shownKey = ''; // paint again
       this.#render();
+    } else if (key === 'rememberPosition') {
+      if (!value) this.positionDirty = false;
     } else if (this.plan && this.state !== 'ended') {
       if (key === 'autoLang') this.#replan();
       else this.#reread();
     }
+  }
+
+  /** The stored settings were changed elsewhere (the options page, another tab): follow them. */
+  #settingsChanged(changes, area) {
+    const change = area === 'local' && changes.settings;
+    if (!change || !this.active || !this.settings) return;
+    const before = { ...DEFAULT_SETTINGS, ...change.oldValue }, after = { ...DEFAULT_SETTINGS, ...change.newValue };
+    // Only what really changed in storage: a value still being adjusted here (a slider held down) stays.
+    const changed = (key) => !same(before[key], after[key]) && !same(this.settings[key], after[key]);
+    for (const key of SETTING_KEYS) if (changed(key)) this.setSetting(key, after[key], false);
+    if (changed('rate')) this.setRate(after.rate, true, false);
+    if (changed('volume')) this.setVolume(after.volume, true, false);
+    for (const key of ['voices', 'recentVoices']) if (changed(key)) this.settings[key] = after[key];
+    this.ui.update({ recentVoices: this.settings.recentVoices });
   }
 
   /** @param {'time' | 'block' | ''} kind stop after `minutes`, at the end of this paragraph, or not at all */
@@ -850,6 +925,8 @@ export class Reader {
     clearInterval(this.watchdog);
     clearTimeout(this.endTimer);
     clearTimeout(this.noticeTimer);
+    try { chrome.storage.onChanged.removeListener(this.onStorage); } catch { /* extension reloaded */ }
+    this.pageRoot = null;
     this.follower.detach();
     this.highlighter.dispose();
     this.ui.hide();

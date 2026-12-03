@@ -2,6 +2,7 @@
 // audio ahead of the playhead, and tells the page where every word sits on the audio timeline.
 // It holds no reading position of its own: the page can always start it again from any chunk.
 import { MAX_NATIVE_RATE, MAX_RATE, MIN_NATIVE_RATE, MIN_RATE } from '../shared/constants.js';
+import { t } from '../shared/i18n.js';
 import { Player } from './player.js';
 import { synthesize, TtsError } from './tts/edge-client.js';
 import { createWordMapper } from './tts/word-mapper.js';
@@ -10,6 +11,9 @@ const MAX_AHEAD_SECONDS = 60; // stop prefetching once this much audio is waitin
 const MAX_SEGMENTS_AHEAD = 2; // ...or this many pieces have not started playing
 const MAX_CONTINUATIONS = 2; // times a piece cut off by the service is resumed mid-text
 const CACHE_ENTRIES = 6;
+// After a failure the engine tries again by itself, waiting a little longer each time…
+const RETRY_DELAYS = [2000, 4000, 8000, 15000, 30000];
+const GIVE_UP_AFTER_MS = 5 * 60 * 1000; // …until the service has been out for this long
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,10 +33,17 @@ export class Engine {
     this.waiting = true;
     this.cache = new Map();
     this.rateTimer = 0;
+    this.retryDelays = RETRY_DELAYS;
+    this.giveUpAfter = GIVE_UP_AFTER_MS;
     for (const type of ['playing', 'waiting', 'pause', 'ended', 'ratechange', 'seeked', 'canplay', 'stalled']) {
       audio.addEventListener(type, () => this.#onMedia(type));
     }
     setInterval(() => this.#tick(), 1000);
+    // Back on the network: whatever failed is worth another try right away.
+    globalThis.addEventListener?.('online', () => {
+      const failure = this.s?.failure;
+      if (failure) Object.assign(failure, { since: Date.now(), retryAt: 0 });
+    });
     this.#setupMediaKeys();
   }
 
@@ -65,6 +76,15 @@ export class Engine {
         s.sleepAt = msg.at || 0;
         s.slept = false;
         break;
+      case 'seek':
+        // Moving to a sentence whose audio is already here needs no new request.
+        if (!this.player.has(msg.pos)) return { alive: true, sought: false };
+        s.seekSeq = msg.seq || 0;
+        s.ended = s.userPaused = s.slept = false;
+        this.audio.currentTime = msg.pos;
+        this.audio.play().catch(() => {});
+        this.#emitClock(s);
+        return { alive: true, sought: true };
       case 'stop':
         this.#stop();
         return { alive: false };
@@ -86,7 +106,9 @@ export class Engine {
       segs: [], segSeq: 0,
       token: 0, // bumped whenever queued work is invalidated
       inflight: null, ctl: null,
-      done: false, ended: false, userPaused: false, failure: null,
+      done: false, ended: false, userPaused: false,
+      failure: null, // the last request failed: { message, kind, since, attempts, retryAt }
+      seekSeq: 0, // the page's number for its last seek, echoed in every clock report after it
       sleepAt: p.sleepAt || 0, // wall-clock time at which to pause (the sleep timer)
       slept: false,
     };
@@ -116,7 +138,7 @@ export class Engine {
 
   async #loop(s) {
     while (this.s === s) {
-      if (s.done || s.failure || !this.#hasRoom(s)) {
+      if (s.done || !this.#hasRoom(s) || (s.failure && Date.now() < s.failure.retryAt)) {
         await sleep(250);
         continue;
       }
@@ -138,18 +160,26 @@ export class Engine {
       try {
         // A chunk in another language than the rest comes with a voice of its own.
         await this.#speak(s, index, chunk.text, offset, token, 0, chunk.voice || s.voice);
-        if (this.s === s && token === s.token) { s.nextIndex = index + 1; s.nextOffset = 0; }
+        if (this.s === s && token === s.token) { s.nextIndex = index + 1; s.nextOffset = 0; s.failure = null; }
       } catch (err) {
         if (this.s !== s) return;
         if (token !== s.token) continue; // dropped on purpose (speed change)
         if (err?.kind === 'empty') {
           // Nothing pronounceable in this piece (symbols only, or a script the voice can't read).
-          s.segs = s.segs.filter((g) => g.base !== null && g.end !== null);
           s.nextIndex = index + 1;
           s.nextOffset = 0;
+          s.failure = null;
           continue;
         }
-        s.failure = { message: err instanceof TtsError ? err.message : String(err?.message ?? err), kind: err?.kind ?? 'unknown' };
+        // The audio that is already buffered keeps playing; meanwhile this piece is tried again,
+        // from after the last word that did arrive. The page only hears of it if the buffer runs dry.
+        const now = Date.now(), since = s.failure?.since ?? now, attempts = (s.failure?.attempts ?? 0) + 1;
+        const wait = this.retryDelays[Math.min(attempts, this.retryDelays.length) - 1];
+        s.failure = {
+          message: err instanceof TtsError ? err.message : String(err?.message ?? err), kind: err?.kind ?? 'unknown',
+          since, attempts, retryAt: now - since > this.giveUpAfter ? Infinity : now + wait,
+        };
+        s.nextOffset = err?.resumeAt ?? offset;
         this.#emitClock(s);
       }
     }
@@ -216,24 +246,39 @@ export class Engine {
         this.cache.set(key, cached); // refresh recency
         for (const bytes of cached.audio) this.player.append(bytes);
         onWords(cached.words);
+        s.failure = null;
       } else {
         const audio = [], rawWords = [];
         await synthesize({
           text: body, voice, rate, signal: ctl.signal,
-          onAudio: (bytes) => { if (live()) { audio.push(bytes); this.player.append(bytes); } },
+          onAudio: (bytes) => {
+            if (!live()) return;
+            audio.push(bytes);
+            this.player.append(bytes);
+            s.failure = null; // the service is back
+          },
           onWords: (words) => { rawWords.push(...words); onWords(words); },
         });
         this.cache.set(key, { audio, words: rawWords });
         if (this.cache.size > CACHE_ENTRIES) this.cache.delete(this.cache.keys().next().value);
       }
     } catch (err) {
-      if (err?.kind === 'incomplete' && continuation < MAX_CONTINUATIONS && live() && token === s.token) {
+      if (err?.kind === 'incomplete' && live() && token === s.token) {
         // The service hung up mid-piece. Keep what was received and ask for the rest,
         // starting after the last word we know was spoken.
         await finish();
-        const last = seg.words.at(-1);
-        return this.#speak(s, index, text, last ? last[1] : charOffset, token, continuation + 1, voice);
+        const last = seg.words.at(-1), rest = last ? last[1] : charOffset;
+        if (continuation >= MAX_CONTINUATIONS) throw Object.assign(err, { resumeAt: rest });
+        try {
+          return await this.#speak(s, index, text, rest, token, continuation + 1, voice);
+        } catch (later) {
+          if (later && typeof later === 'object') later.resumeAt ??= rest;
+          throw later;
+        }
       }
+      // Nothing usable came of this piece: it must not count as audio that is on its way.
+      seg.dropped = true;
+      s.segs = s.segs.filter((g) => g !== seg);
       throw err;
     } finally {
       if (s.ctl === ctl) { s.ctl = null; s.inflight = null; }
@@ -307,8 +352,9 @@ export class Engine {
     this.#toTab(s, {
       type: 'clock', state,
       pos: this.audio.currentTime, rate: this.audio.playbackRate, wall: Date.now(),
-      targetRate: s.targetRate, slept: s.slept || undefined,
+      targetRate: s.targetRate, slept: s.slept || undefined, seq: s.seekSeq || undefined,
       error: state === 'error' ? s.failure.message : undefined, errorKind: state === 'error' ? s.failure.kind : undefined,
+      retrying: state === 'error' && Number.isFinite(s.failure.retryAt) ? true : undefined,
     }).catch(() => {});
   }
 
@@ -358,6 +404,6 @@ export class Engine {
 
   #updateMediaSession(s) {
     if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.metadata = new MediaMetadata({ title: s.title || '大声朗读', artist: s.site || '', album: '大声朗读' });
+    navigator.mediaSession.metadata = new MediaMetadata({ title: s.title || t('toolbar'), artist: s.site || '', album: t('toolbar') });
   }
 }

@@ -45,6 +45,15 @@ export class Player {
     return b && b.length ? b.end(b.length - 1) : 0;
   }
 
+  /** Whether the audio at `pos` is in the buffer, with a little after it to start playing from. */
+  has(pos) {
+    const b = this.sb?.buffered;
+    for (let i = 0; i < (b?.length ?? 0); i++) {
+      if (b.start(i) <= pos + 0.01 && pos < b.end(i) - 0.05) return true;
+    }
+    return false;
+  }
+
   append(bytes) {
     this.queue.push({ kind: 'data', bytes });
     this.#pump();

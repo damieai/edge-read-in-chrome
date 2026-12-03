@@ -1,8 +1,9 @@
 // Service worker: entry points (toolbar button, shortcuts, context menu), the offscreen document's
 // lifecycle, the header rule the speech service needs, and message routing between the page that
 // is being read and the engine. It keeps no state in memory that it can't rebuild.
-import { edgeUserAgent, TTS_HOST } from '../shared/constants.js';
-import { UNAVAILABLE, whyUnavailable } from '../shared/unavailable.js';
+import { edgeUserAgent, TEST_BUILD, TTS_HOST } from '../shared/constants.js';
+import { t } from '../shared/i18n.js';
+import { unavailableText, whyUnavailable } from '../shared/unavailable.js';
 import { getVoices } from './voices.js';
 
 // ---- the speech service only talks to clients whose User-Agent says "Edge"
@@ -65,19 +66,28 @@ const sendToFrame = (tabId, frameId, msg) => chrome.tabs.sendMessage(tabId, msg,
 
 // ---- starting from the toolbar button, a shortcut or the context menu
 
-/** Makes sure the content script is present (pages that were open before the extension was installed don't have it). */
-async function ensureContent(tabId) {
-  try {
-    await sendToFrame(tabId, 0, { type: 'ping' });
-    return true;
-  } catch { /* not injected yet */ }
-  try {
-    await chrome.scripting.insertCSS({ target: { tabId, allFrames: true }, files: ['content.css'] });
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
-    return true;
-  } catch {
-    return false; // chrome:// pages, the Web Store, the built-in PDF viewer…
+/**
+ * Loads the content script into the frames that are about to need it and don't have it: pages
+ * only carry a tiny stub until reading is asked for (and pages that were open before the
+ * extension was installed or updated carry nothing that works).
+ * @returns {Promise<boolean>} false when the page is closed to extensions
+ */
+async function ensureContent(tabId, frameIds = [0]) {
+  for (const frameId of new Set(frameIds)) {
+    try {
+      await sendToFrame(tabId, frameId, { type: 'ping' });
+      continue;
+    } catch { /* not there yet */ }
+    try {
+      const target = { tabId, frameIds: [frameId] };
+      await chrome.scripting.insertCSS({ target, files: ['content.css'] });
+      await chrome.scripting.executeScript({ target, files: ['content.js'] });
+    } catch {
+      // chrome:// pages, the Web Store, the built-in PDF viewer… (or an inner frame that has just gone)
+      if (frameId === 0) return false;
+    }
   }
+  return true;
 }
 
 /** The frame holding the user's selection, or the top frame. */
@@ -104,7 +114,7 @@ async function showUnavailable(tab) {
   await chrome.action.setBadgeText({ tabId, text: '✕' }).catch(() => {});
   setTimeout(() => chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {}), 2500);
   // (Chrome forgets a tab's own title when the tab goes to another page.)
-  chrome.action.setTitle({ tabId, title: `无法朗读：${UNAVAILABLE[why]}` }).catch(() => {});
+  chrome.action.setTitle({ tabId, title: t('unavailableTitle', unavailableText(why)) }).catch(() => {});
   try {
     await chrome.action.setPopup({ tabId, popup: `unavailable.html?why=${why}` });
     await chrome.action.openPopup();
@@ -118,8 +128,9 @@ async function showUnavailable(tab) {
 
 async function start(tab, mode, frameId) {
   if (!tab?.id) return;
-  if (!(await ensureContent(tab.id))) return showUnavailable(tab);
   const target = frameId ?? (await pickFrame(tab.id));
+  // (the toolbar is always shown by the top frame, whichever frame does the reading)
+  if (!(await ensureContent(tab.id, [0, target]))) return showUnavailable(tab);
   try {
     await sendToFrame(tab.id, target, { type: 'cmd', cmd: 'start', mode });
   } catch {
@@ -153,7 +164,7 @@ chrome.action.onClicked.addListener((tab) => { toggle(tab); });
 
 const getShortcuts = async () => Object.fromEntries((await chrome.commands.getAll()).map((c) => [c.name, c.shortcut || '']));
 
-getShortcuts().then((keys) => chrome.action.setTitle({ title: keys.toggle ? `大声朗读（${keys.toggle}）` : '大声朗读' })).catch(() => {});
+getShortcuts().then((keys) => chrome.action.setTitle({ title: keys.toggle ? t('actionTitleWithKey', keys.toggle) : t('actionTitle') })).catch(() => {});
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command === 'toggle') {
@@ -166,8 +177,8 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'read-selection', title: '大声朗读所选内容', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'read-from-here', title: '从此处开始大声朗读', contexts: ['page', 'frame', 'selection', 'link', 'image'] });
+    chrome.contextMenus.create({ id: 'read-selection', title: t('menuSelection'), contexts: ['selection'] });
+    chrome.contextMenus.create({ id: 'read-from-here', title: t('menuFromHere'), contexts: ['page', 'frame', 'selection', 'link', 'image'] });
   });
 });
 
@@ -227,6 +238,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return reply(getVoices());
     case 'shortcuts':
       return reply(getShortcuts());
+    case 'openOptions':
+      return reply(chrome.runtime.openOptionsPage().then(() => ({})));
     // Toolbar (top frame) <-> reader (possibly an inner frame) of the same tab
     case 'toFrame':
       return reply(sendToFrame(tabId, msg.frameId, msg.msg).catch(() => ({ error: 'gone' })));
@@ -255,3 +268,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   const alive = await sendToFrame(tabId, active.frameId, { type: 'alive', gen: active.gen }).then((r) => r?.alive === true, () => false);
   if (!alive && (await getActive())?.gen === active.gen) stopEngine();
 });
+
+// Handle for the end-to-end tests.
+if (TEST_BUILD) globalThis.__sw = { start, ensureContent };

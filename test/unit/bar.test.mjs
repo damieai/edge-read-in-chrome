@@ -19,6 +19,14 @@ test('errors are explained in Chinese, with what to do next', () => {
   assert.equal(errorText(undefined, '', true), '无法连接语音服务。');
 });
 
+test('while the engine keeps trying by itself, the error says so instead of asking for a retry', () => {
+  assert.match(errorText('handshake', 'x', true, true), /检查网络.*正在自动重试…$/);
+  assert.equal(errorText('no-audio', 'x', true, true), '语音服务中断了连接，多半是临时限流。正在自动重试…');
+  assert.equal(errorText('incomplete', 'x', true, true), '语音传到一半断了。正在自动重试…');
+  assert.match(errorText('handshake', 'x', false, true), /连上后会自动继续/);
+  assert.equal(errorText('engine', 'x', true, false), '朗读引擎没有启动起来，请重试。');
+});
+
 test('the text is kept clear of the toolbar wherever it has been dragged', () => {
   assert.deepEqual(barInsets(12, 58, 800), { top: 72, bottom: 0 });
   assert.deepEqual(barInsets(740, 786, 800), { top: 24, bottom: 74 });

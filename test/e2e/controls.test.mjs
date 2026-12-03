@@ -34,14 +34,18 @@ test('the highlight clock stays within a tenth of a second of the real audio clo
   await p.playing();
   assert.ok((await drift()) < 0.1, 'in sync after pause and resume');
 
-  // the highlighted word is the one the service timed for this moment
+  // the highlighted word is the one the service timed for this moment (or, between two frames
+  // of the page, still the one before it)
   const check = await p.content(`(() => {
     const r = __eraTest.reader, pos = r.position();
-    const seg = r.segs.findLast((g) => g.base <= pos);
-    const word = seg.words.findLast((w) => w[2] <= pos - seg.base);
-    return { expected: r.plan.chunk(seg.index).text.slice(word[0], word[1]) };
+    const seg = r.segs.findLast((g) => g.base <= pos), text = r.plan.chunk(seg.index).text;
+    const i = seg.words.findLastIndex((w) => w[2] <= pos - seg.base);
+    return {
+      timed: [seg.words[i], seg.words[i - 1]].filter(Boolean).map((w) => text.slice(w[0], w[1])),
+      shown: [...(CSS.highlights.get('era-word') ?? [])].map((x) => x.toString()).join(''),
+    };
   })()`);
-  assert.equal((await p.highlights()).word, check.expected);
+  assert.ok(check.timed.includes(check.shown), JSON.stringify(check));
   await p.content('__eraTest.reader.setRate(1, true)');
 }));
 
@@ -185,7 +189,8 @@ test('reloading the page stops the audio', () => t.withPage('article.html', asyn
   await p.page.reload({ waitUntil: 'load' });
   await until(async () => (await t.audio()).session === null, { message: 'audio to stop on reload' });
   assert.equal(await t.sw(() => chrome.storage.session.get('active').then((v) => !!v.active)), false);
-  assert.equal((await p.state()).active, false, 'the fresh page is idle');
+  assert.equal(await p.content('typeof __eraTest'), 'undefined', 'the fresh page carries the stub only');
+  assert.equal(await p.page.evaluate(() => !!document.getElementById('era-read-aloud-host')), false);
 }));
 
 test('on a page extensions cannot touch, the button shows that reading is unavailable', async () => {
@@ -198,8 +203,19 @@ test('on a page extensions cannot touch, the button shows that reading is unavai
     await until(() => t.sw((tabId) => chrome.action.getBadgeText({ tabId }).then((x) => x === '✕'), tabId), { message: 'the unavailable badge' });
     assert.equal((await t.audio())?.session ?? null, null);
     assert.match(await t.sw((tabId) => chrome.action.getTitle({ tabId }), tabId), /无法朗读：浏览器的内部页面/, 'the tooltip says why');
+    // a popup under the button says the same
+    await (await t.browser()).waitForTarget((x) => x.url().includes('/unavailable.html?why=internal'), { timeout: 5000 });
     await until(() => t.sw((tabId) => chrome.action.getPopup({ tabId }).then((x) => x === ''), tabId), { message: 'the next click to reach the extension again' });
+    await page.goto(`chrome-extension://${await t.sw(() => chrome.runtime.id)}/unavailable.html?why=internal`);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('h1').textContent, document.getElementById('why').textContent]), ['这个页面无法朗读', '浏览器的内部页面不允许扩展访问。']);
   } finally {
     await page.close();
   }
 });
+
+test('a PDF gets a toolbar that says PDFs can not be read, and leaves again', () => t.withPage('sample.pdf', async (p) => {
+  await p.start();
+  await until(async () => /PDF 读不了/.test(await p.bar('b.visible && !b.el.note.hidden ? b.el.noteText.textContent : ""')), { message: 'the notice about PDFs' });
+  assert.equal((await t.audio())?.session ?? null, null, 'nothing is played');
+  await until(() => p.page.evaluate(() => !document.getElementById('era-read-aloud-host')), { message: 'the toolbar to leave', timeout: 10000 });
+}));

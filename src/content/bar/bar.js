@@ -1,6 +1,7 @@
 // The floating toolbar. It lives in a closed shadow root so page styles can't reach it, and it
 // only reports what the user did (`onAction`) — the reader decides what that means.
 import { BAR_HOST_ID, MAX_RATE, MIN_RATE } from '../../shared/constants.js';
+import { t, uiLocale } from '../../shared/i18n.js';
 import { HIGHLIGHT_COLORS, loadSettings, saveSettings } from '../../shared/settings.js';
 import { STYLES } from './styles.js';
 
@@ -19,11 +20,12 @@ const ICONS = {
   check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
 };
 const PRESETS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
-const SLEEP_CHOICES = [['', '关'], ['block', '读完本段'], ['15', '15 分钟'], ['30', '30 分钟'], ['60', '60 分钟']];
-const COLOR_NAMES = { yellow: '黄色', green: '绿色', blue: '蓝色', pink: '粉色' };
-const MODE_CHOICES = [['both', '词和句'], ['sentence', '仅句子'], ['word', '仅词'], ['off', '关']];
+// [value, message key, value for the message]
+const SLEEP_CHOICES = [['', 'off'], ['block', 'sleepBlock'], ['15', 'sleepMinutes', 15], ['30', 'sleepMinutes', 30], ['60', 'sleepMinutes', 60]];
+const COLOR_KEYS = { yellow: 'colorYellow', green: 'colorGreen', blue: 'colorBlue', pink: 'colorPink' };
+const MODE_CHOICES = [['both', 'modeBoth'], ['sentence', 'modeSentence'], ['word', 'modeWord'], ['off', 'off']];
 const BAR_HEIGHT = 46; // of the toolbar itself, for when it is not on screen to be measured
-// Friendlier names for the Chinese voices; other voices show the name from their id.
+// Friendlier names for the Chinese voices in a Chinese interface; otherwise the name from the voice's id.
 const ZH_NAMES = {
   Xiaoxiao: '晓晓', Xiaoyi: '晓伊', Yunjian: '云健', Yunxi: '云希', Yunxia: '云夏', Yunyang: '云扬',
   'liaoning-Xiaobei': '晓北（东北话）', 'shaanxi-Xiaoni': '晓妮（陕西话）',
@@ -58,25 +60,36 @@ function formatRate(rate) {
   return `${(hundredths / 100).toFixed(hundredths % 10 ? 2 : 1)}×`;
 }
 
-/** "剩 12 分钟" */
-export function formatLeft(seconds) {
-  if (seconds < 50) return '剩 <1 分钟';
+/** "12 分钟", "1 小时 5 分": a length of time in round figures. */
+function formatDuration(seconds) {
+  if (seconds < 50) return t('durUnderMinute');
   const minutes = Math.max(1, Math.round(seconds / 60));
-  if (minutes < 60) return `剩 ${minutes} 分钟`;
-  return `剩 ${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ''}`;
+  if (minutes < 60) return t('durMinutes', minutes);
+  return minutes % 60 ? t('durHoursMinutes', Math.floor(minutes / 60), minutes % 60) : t('durHours', Math.floor(minutes / 60));
 }
 
-/** What went wrong, in words that say what to do about it. `kind` is a TtsError kind. */
-export function errorText(kind, raw, online = globalThis.navigator?.onLine !== false) {
-  if (!online) return '网络已断开，连上网络后点“重试”。';
+/** "剩 12 分钟" */
+export function formatLeft(seconds) {
+  return t('timeLeft', formatDuration(seconds));
+}
+
+/**
+ * What went wrong, in words that say what to do about it.
+ * @param {string} kind a TtsError kind
+ * @param {string} raw the engine's own message, for errors of no known kind
+ * @param {boolean} retrying the engine keeps trying by itself
+ */
+export function errorText(kind, raw, online = globalThis.navigator?.onLine !== false, retrying = false) {
+  if (!online) return t(retrying ? 'errOfflineRetrying' : 'errOffline');
+  const again = (text) => (retrying ? t('errRetrying', text) : text);
   switch (kind) {
     case 'handshake':
     case 'timeout':
-      return '连不上语音服务。请先检查网络；如果网络正常，可能是微软改了接口（见 README 的“朗读失效时”）。';
-    case 'no-audio': return '语音服务中断了连接，多半是临时限流，过一会儿再重试。';
-    case 'incomplete': return '语音传到一半断了，重试会从当前这一句继续。';
-    case 'engine': return '朗读引擎没有启动起来，请重试。';
-    default: return raw || '无法连接语音服务。';
+      return again(t('errConnect'));
+    case 'no-audio': return retrying ? again(t('errNoAudioRetrying')) : t('errNoAudio');
+    case 'incomplete': return retrying ? again(t('errIncompleteRetrying')) : t('errIncomplete');
+    case 'engine': return t('errEngine');
+    default: return again(raw || t('errUnknown'));
   }
 }
 
@@ -98,21 +111,22 @@ export function expectedInsets(barPos, viewportHeight) {
 }
 
 /** A shortcut as Chrome names it ("Ctrl+Shift+U", "⇧⌘U") as a row of keys. */
-const KEY_NAMES = { Comma: ',', Period: '.', Space: '空格', Left: '←', Right: '→', Up: '↑', Down: '↓' };
-function keys(shortcut) {
-  if (!shortcut) return [h('span', { class: 'unset' }, '未设置')];
-  return shortcut.split('+').flatMap((key, i) => [i ? ' + ' : null, h('kbd', {}, KEY_NAMES[key] ?? key)]);
+// (Chrome spells out some keys, in the language of its interface)
+const KEY_NAMES = { Comma: ',', Period: '.', 逗号: ',', 句号: '.', Left: '←', Right: '→', Up: '↑', Down: '↓' };
+export function keys(shortcut) {
+  if (!shortcut) return [h('span', { class: 'unset' }, t('unset'))];
+  return shortcut.split('+').flatMap((key, i) => [i ? ' + ' : null, h('kbd', {}, key === 'Space' ? t('keySpace') : KEY_NAMES[key] ?? key)]);
 }
 
 export function voiceName(id) {
   const short = id.split('-').slice(2).join('-').replace(/Neural$/, '');
-  return ZH_NAMES[short] ?? short.replace(/Multilingual$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
+  return (uiLocale() === 'zh' && ZH_NAMES[short]) || short.replace(/Multilingual$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
 }
 
 let languageNames;
 function localeLabel(locale) {
   try {
-    languageNames ??= new Intl.DisplayNames(['zh-CN'], { type: 'language' });
+    languageNames ??= new Intl.DisplayNames([uiLocale() === 'zh' ? 'zh-CN' : 'en'], { type: 'language' });
     return languageNames.of(locale.split('-').slice(0, 2).join('-')) ?? locale;
   } catch {
     return locale;
@@ -125,7 +139,8 @@ export class Bar {
     this.onAction = onAction;
     this.state = {
       state: 'buffering', rate: 1, volume: 1, voice: '', lang: '', follow: true,
-      error: '', errorKind: '', notice: '', noticeAction: null, // { label, name }: a button next to the notice
+      error: '', errorKind: '', retrying: false, // the engine keeps trying by itself after the error
+      notice: '', noticeAction: null, // { label, name }: a button next to the notice
       progress: null, remaining: null, // share of the text that has been read; seconds left
       sleep: null, // { kind: 'block' } | { kind: 'time', minutes, at }
       recentVoices: [],
@@ -139,6 +154,7 @@ export class Bar {
     this.shortcuts = null;
     this.hovered = false;
     this.held = false;
+    this.root = null;
     this.onDocPointer = (ev) => { if (this.open && !ev.composedPath().includes(this.host)) this.#toggle(null); };
     this.onResize = () => this.#place();
   }
@@ -152,11 +168,12 @@ export class Bar {
     const host = h('div', { id: BAR_HOST_ID });
     this.host = host;
     const root = host.attachShadow({ mode: 'closed' });
+    this.root = root;
     root.append(h('style', {}, STYLES), this.#build());
     // Keys typed into the toolbar must not trigger the page's own shortcuts.
     for (const type of ['keydown', 'keyup', 'keypress']) {
       host.addEventListener(type, (ev) => {
-        if (type === 'keydown' && ev.key === 'Escape' && this.open) this.#toggle(null);
+        if (type === 'keydown') this.#onKey(ev);
         ev.stopPropagation();
       });
     }
@@ -181,7 +198,7 @@ export class Bar {
     document.removeEventListener('pointerdown', this.onDocPointer, true);
     window.removeEventListener('resize', this.onResize);
     this.host.remove();
-    this.host = null;
+    this.host = this.root = null;
     this.open = null;
     this.hovered = this.held = false;
   }
@@ -213,21 +230,21 @@ export class Bar {
 
     this.el = {};
     const e = this.el;
-    e.prev = button('prev', '上一段', act('prev'), icon('prev'));
-    e.back = button('back', '上一句', act('prevSentence'), icon('back'));
-    e.fwd = button('fwd', '下一句', act('nextSentence'), icon('fwd'));
+    e.prev = button('prev', t('prevParagraph'), act('prev'), icon('prev'));
+    e.back = button('back', t('prevSentence'), act('prevSentence'), icon('back'));
+    e.fwd = button('fwd', t('nextSentence'), act('nextSentence'), icon('fwd'));
     e.playIcon = icon('play');
     e.pauseIcon = icon('pause');
     e.spinner = h('span', { class: 'spinner' });
-    e.play = button('play', '播放', act('toggle'), e.playIcon, e.pauseIcon, e.spinner);
-    e.next = button('next', '下一段', act('next'), icon('next'));
+    e.play = button('play', t('play'), act('toggle'), e.playIcon, e.pauseIcon, e.spinner);
+    e.next = button('next', t('nextParagraph'), act('next'), icon('next'));
     e.rateLabel = h('span', {}, '1.0×');
-    e.rate = button('text rate', '朗读速度', () => this.#toggle('rate'), e.rateLabel);
-    e.voiceLabel = h('span', { class: 'ellipsis' }, '语音');
-    e.voice = button('text voice', '选择语音', () => this.#toggle('voice'), e.voiceLabel, icon('caret'));
-    e.more = button('more', '更多选项', () => this.#toggle('more'), icon('more'));
-    e.locate = button('locate', '回到朗读位置', act('locate'), icon('locate'));
-    e.close = button('close', '关闭大声朗读', act('close'), icon('close'));
+    e.rate = button('text rate', t('speed'), () => this.#toggle('rate'), e.rateLabel);
+    e.voiceLabel = h('span', { class: 'ellipsis' }, t('voice'));
+    e.voice = button('text voice', t('chooseVoice'), () => this.#toggle('voice'), e.voiceLabel, icon('caret'));
+    e.more = button('more', t('more'), () => this.#toggle('more'), icon('more'));
+    e.locate = button('locate', t('locate'), act('locate'), icon('locate'));
+    e.close = button('close', t('close'), act('close'), icon('close'));
     e.noteText = h('span', {});
     // The button next to a notice: "retry" for an error, otherwise whatever the notice offers.
     e.retry = h('button', {
@@ -236,14 +253,14 @@ export class Bar {
         const name = this.state.state === 'error' ? 'retry' : this.state.noticeAction?.name;
         if (name) this.onAction(name);
       },
-    }, '重试');
+    }, t('retry'));
     e.note = h('div', { class: 'note', role: 'status' }, e.noteText, e.retry);
     e.panel = h('div', { class: 'panel', hidden: true });
-    e.grip = h('span', { class: 'grip', title: '拖动工具条' }, icon('grip'));
+    e.grip = h('span', { class: 'grip', title: t('dragBar') }, icon('grip'));
     e.time = h('span', { class: 'time' });
     e.fill = h('span', { class: 'fill' });
-    e.progress = h('span', { class: 'progress', role: 'progressbar', 'aria-label': '朗读进度', 'aria-valuemin': 0, 'aria-valuemax': 100 }, e.fill);
-    e.bar = h('div', { class: 'bar', role: 'toolbar', 'aria-label': '大声朗读' },
+    e.progress = h('span', { class: 'progress', role: 'progressbar', 'aria-label': t('progress'), 'aria-valuemin': 0, 'aria-valuemax': 100 }, e.fill);
+    e.bar = h('div', { class: 'bar', role: 'toolbar', 'aria-label': t('toolbar') },
       e.grip, e.prev, e.back, e.play, e.fwd, e.next, h('span', { class: 'sep' }), e.rate, e.voice, e.time, e.more, e.locate, h('span', { class: 'sep' }), e.close, e.progress);
     this.#makeDraggable(e.bar);
     e.wrap = h('div', { class: 'wrap' }, e.bar, e.note, e.panel);
@@ -255,10 +272,10 @@ export class Bar {
     const busy = s.state === 'buffering';
     const running = s.state === 'playing' || busy;
     e.play.dataset.mode = busy ? 'busy' : running ? 'pause' : 'play';
-    e.play.title = running ? '暂停' : s.state === 'ended' ? '重新朗读' : '播放';
+    e.play.title = t(running ? 'pause' : s.state === 'ended' ? 'readAgain' : 'play');
     e.play.setAttribute('aria-label', e.play.title);
     e.rateLabel.textContent = formatRate(s.rate);
-    e.voiceLabel.textContent = s.voice ? voiceName(s.voice) : '语音';
+    e.voiceLabel.textContent = s.voice ? voiceName(s.voice) : t('voice');
     e.locate.hidden = s.follow;
 
     const percent = s.progress == null ? null : Math.round(s.progress * 100);
@@ -269,28 +286,68 @@ export class Bar {
     e.time.hidden = !showTime;
     if (showTime) {
       e.time.textContent = formatLeft(s.remaining);
-      e.time.title = `已读 ${percent ?? 0}%，${formatLeft(s.remaining).replace('剩', '按现在的语速还要')}`;
+      e.time.title = t('timeTitle', percent ?? 0, formatDuration(s.remaining));
     }
 
     const failed = s.state === 'error';
-    const message = failed ? `朗读中断：${errorText(s.errorKind, s.error)}` : s.notice;
+    const message = failed ? t('errPrefix', errorText(s.errorKind, s.error, undefined, s.retrying)) : s.notice;
     e.note.hidden = !message;
     e.note.dataset.kind = failed ? 'error' : 'info';
     e.noteText.textContent = message || '';
     e.retry.hidden = !failed && !(message && s.noticeAction);
-    e.retry.textContent = failed ? '重试' : s.noticeAction?.label ?? '';
+    e.retry.textContent = failed ? t('retry') : s.noticeAction?.label ?? '';
 
     e.more.dataset.dot = s.sleep ? '1' : '';
-    e.more.title = s.sleep ? `更多选项（${this.#sleepText()}）` : '更多选项';
+    e.more.title = s.sleep ? t('moreWith', this.#sleepText()) : t('more');
     for (const name of ['rate', 'voice', 'more']) e[name].setAttribute('aria-expanded', String(this.open === name));
     if (this.open === 'rate') this.#syncRatePanel();
     if (this.open === 'voice') this.#markCurrentVoice();
     if (this.open === 'more') this.#syncMorePanel();
   }
 
+  // ---- keyboard
+
+  #onKey(ev) {
+    const active = this.root?.activeElement;
+    if (ev.key === 'Escape' && this.open) {
+      // Closing a panel from the keyboard leaves the focus on the button that opened it.
+      const opener = this.el[this.open];
+      this.#toggle(null);
+      opener?.focus();
+      return;
+    }
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity }[ev.key];
+    if (step === undefined || ev.altKey || ev.ctrlKey || ev.metaKey || !active) return;
+    const move = (items, from) => {
+      if (!items.length) return;
+      const to = Math.min(items.length - 1, Math.max(0, step === -Infinity ? 0 : step === Infinity ? items.length - 1 : from + step));
+      items[to].focus();
+      ev.preventDefault();
+    };
+    if (this.open === 'voice' && this.el.panel.contains(active)) {
+      // The list of voices: arrows walk through it, and lead from the search box into it and back.
+      const vertical = ev.key === 'ArrowUp' || ev.key === 'ArrowDown';
+      const items = [...this.voiceList.querySelectorAll('.item')];
+      const at = items.indexOf(active);
+      if (at === -1) {
+        if (ev.key === 'ArrowDown') move([this.voiceList.querySelector('.item.on') ?? items[0]].filter(Boolean), -1);
+      } else if (ev.key === 'ArrowUp' && at === 0) {
+        this.el.panel.querySelector('.search')?.focus();
+        ev.preventDefault();
+      } else if (vertical || ev.key === 'Home' || ev.key === 'End') {
+        move(items, at);
+      }
+    } else if (active.matches('.bar > button') && ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') {
+      // The toolbar itself: left and right go from button to button.
+      const buttons = [...this.el.bar.querySelectorAll(':scope > button:not([hidden])')];
+      move(buttons, buttons.indexOf(active));
+    }
+  }
+
   // ---- panels
 
   #toggle(name) {
+    const byKeyboard = !!name && !!this.el[name]?.matches(':focus-visible');
     this.open = this.open === name ? null : name;
     const panel = this.el.panel;
     panel.replaceChildren();
@@ -299,6 +356,8 @@ export class Bar {
     if (this.open === 'rate') this.#buildRatePanel(panel);
     else if (this.open === 'voice') this.#buildVoicePanel(panel);
     else if (this.open === 'more') this.#buildMorePanel(panel);
+    // Opened from the keyboard, a panel takes the focus (the voice panel always does: its search box).
+    if (byKeyboard && (this.open === 'rate' || this.open === 'more')) panel.querySelector('input')?.focus();
     this.#render();
     this.#reportHold();
   }
@@ -310,14 +369,14 @@ export class Bar {
       this.onAction('rate', { rate, final });
       this.#render();
     };
-    this.rateValue = h('button', { class: 'big', type: 'button', title: '点击恢复 1.0×', onclick: () => setRate(1, true) }, '');
+    this.rateValue = h('button', { class: 'big', type: 'button', title: t('resetSpeed'), onclick: () => setRate(1, true) }, '');
     this.rateSlider = h('input', {
-      type: 'range', min: MIN_RATE, max: MAX_RATE, step: 0.1, 'aria-label': '朗读速度',
+      type: 'range', min: MIN_RATE, max: MAX_RATE, step: 0.1, 'aria-label': t('speed'),
       oninput: (ev) => setRate(Number(ev.target.value), false),
       onchange: (ev) => setRate(Number(ev.target.value), true),
     });
     this.rateChips = PRESETS.map((r) => h('button', { class: 'chip', type: 'button', 'data-rate': r, onclick: () => setRate(r, true) }, formatRate(r)));
-    panel.append(this.rateValue, this.rateSlider, h('div', { class: 'scale' }, h('span', {}, '慢'), h('span', {}, '快')), h('div', { class: 'chips' }, ...this.rateChips));
+    panel.append(this.rateValue, this.rateSlider, h('div', { class: 'scale' }, h('span', {}, t('slow')), h('span', {}, t('fast'))), h('div', { class: 'chips' }, ...this.rateChips));
     this.#syncRatePanel();
   }
 
@@ -330,11 +389,11 @@ export class Bar {
 
   async #buildVoicePanel(panel) {
     const search = h('input', {
-      type: 'search', class: 'search', placeholder: '搜索语音或语言', 'aria-label': '搜索语音',
+      type: 'search', class: 'search', placeholder: t('searchVoices'), 'aria-label': t('searchVoicesLabel'),
       oninput: (ev) => { this.query = ev.target.value; this.#fillVoices(); },
     });
     search.value = this.query;
-    this.voiceList = h('div', { class: 'list', role: 'listbox', 'aria-label': '语音' }, h('div', { class: 'empty' }, '正在加载语音…'));
+    this.voiceList = h('div', { class: 'list', role: 'listbox', 'aria-label': t('voice') }, h('div', { class: 'empty' }, t('loadingVoices')));
     panel.append(search, this.voiceList);
     if (!this.voices?.length) {
       try { this.voices = await chrome.runtime.sendMessage({ to: 'sw', type: 'voices' }); } catch { this.voices = []; }
@@ -347,7 +406,7 @@ export class Bar {
   #fillVoices() {
     const list = this.voiceList;
     if (!Array.isArray(this.voices) || !this.voices.length) {
-      list.replaceChildren(h('div', { class: 'empty' }, '无法获取语音列表，请检查网络后重试。'));
+      list.replaceChildren(h('div', { class: 'empty' }, t('voicesFailed')));
       return;
     }
     const q = this.query.trim().toLowerCase();
@@ -359,14 +418,14 @@ export class Bar {
     const rest = [];
     for (const id of this.state.recentVoices ?? []) {
       const v = entries.find((x) => x.id === id);
-      if (v) add('最近使用', v);
+      if (v) add(t('groupRecent'), v);
     }
     for (const v of entries) {
-      if (base && v.locale.toLowerCase().startsWith(`${base}-`)) add('当前页面语言', v);
-      else if (v.multi) add('多语言语音', v);
+      if (base && v.locale.toLowerCase().startsWith(`${base}-`)) add(t('groupPageLanguage'), v);
+      else if (v.multi) add(t('groupMultilingual'), v);
       else rest.push(v);
     }
-    rest.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN') || a.name.localeCompare(b.name));
+    rest.sort((a, b) => a.label.localeCompare(b.label, uiLocale() === 'zh' ? 'zh-CN' : 'en') || a.name.localeCompare(b.name));
     for (const v of rest) add(v.label, v);
 
     const nodes = [];
@@ -376,10 +435,10 @@ export class Bar {
         nodes.push(h('button', {
           class: 'item', type: 'button', role: 'option', 'data-id': v.id,
           onclick: () => { this.state.voice = v.id; this.onAction('voice', { id: v.id }); this.#render(); },
-        }, icon('check'), h('span', { class: 'name' }, v.name), h('span', { class: 'meta' }, `${v.gender === 'Female' ? '女声' : '男声'} · ${v.multi ? '多语言' : v.label}`)));
+        }, icon('check'), h('span', { class: 'name' }, v.name), h('span', { class: 'meta' }, `${t(v.gender === 'Female' ? 'female' : 'male')} · ${v.multi ? t('multilingual') : v.label}`)));
       }
     }
-    list.replaceChildren(...(nodes.length ? nodes : [h('div', { class: 'empty' }, '没有匹配的语音')]));
+    list.replaceChildren(...(nodes.length ? nodes : [h('div', { class: 'empty' }, t('noVoiceMatch'))]));
     this.#markCurrentVoice();
     list.querySelector('.item.on')?.scrollIntoView({ block: 'nearest' });
   }
@@ -413,13 +472,13 @@ export class Bar {
       this.#render();
     };
     this.volSlider = h('input', {
-      type: 'range', min: 0, max: 100, step: 5, 'aria-label': '音量',
+      type: 'range', min: 0, max: 100, step: 5, 'aria-label': t('volume'),
       oninput: (ev) => setVolume(ev, false),
       onchange: (ev) => setVolume(ev, true),
     });
     this.volValue = h('span', { class: 'value' });
 
-    this.sleepChips = SLEEP_CHOICES.map(([value, label]) => chip(label, { 'data-sleep': value }, () => {
+    this.sleepChips = SLEEP_CHOICES.map(([value, key, n]) => chip(t(key, n), { 'data-sleep': value }, () => {
       const minutes = Number(value) || 0;
       this.state.sleep = value === 'block' ? { kind: 'block' } : minutes ? { kind: 'time', minutes, at: Date.now() + minutes * 60000 } : null;
       this.onAction('sleep', { kind: value === 'block' ? 'block' : minutes ? 'time' : '', minutes });
@@ -428,23 +487,24 @@ export class Bar {
     this.sleepNote = h('div', { class: 'sub' });
 
     this.swatches = HIGHLIGHT_COLORS.map((color) => h('button', {
-      class: `swatch ${color}`, type: 'button', 'data-color': color, title: COLOR_NAMES[color], 'aria-label': `高亮颜色：${COLOR_NAMES[color]}`,
+      class: `swatch ${color}`, type: 'button', 'data-color': color, title: t(COLOR_KEYS[color]), 'aria-label': t('highlightColor', t(COLOR_KEYS[color])),
       onclick: () => set('hlColor', color),
     }));
-    this.modeChips = MODE_CHOICES.map(([value, label]) => chip(label, { 'data-mode': value }, () => set('hlMode', value)));
+    this.modeChips = MODE_CHOICES.map(([value, key]) => chip(t(key), { 'data-mode': value }, () => set('hlMode', value)));
 
     this.hint = h('div', { class: 'hint' });
     panel.append(
-      row('音量', this.volSlider, this.volValue),
-      h('div', { class: 'section' }, h('div', { class: 'label' }, '定时停止'), h('div', { class: 'chips left' }, ...this.sleepChips), this.sleepNote),
+      row(t('volume'), this.volSlider, this.volValue),
+      h('div', { class: 'section' }, h('div', { class: 'label' }, t('sleepTimer')), h('div', { class: 'chips left' }, ...this.sleepChips), this.sleepNote),
       h('div', { class: 'section' },
-        row('高亮', h('div', { class: 'swatches' }, ...this.swatches)),
+        row(t('highlight'), h('div', { class: 'swatches' }, ...this.swatches)),
         h('div', { class: 'chips left' }, ...this.modeChips)),
       h('div', { class: 'section' },
-        option('autoScroll', '朗读时自动滚动页面'),
-        option('autoLang', '外语段落自动换成对应语言的语音'),
-        option('cleanText', '精简内容：链接只读网站名，跳过表情和符号串'),
-        option('readCode', '朗读代码块')),
+        option('autoScroll', t('optAutoScroll')),
+        option('autoLang', t('optAutoLang')),
+        option('cleanText', t('optCleanText')),
+        option('readCode', t('optReadCode')),
+        h('button', { class: 'link start', type: 'button', onclick: () => chrome.runtime.sendMessage({ to: 'sw', type: 'openOptions' }).catch(() => {}) }, t('moreSettings'))),
       this.hint,
     );
     this.#syncMorePanel();
@@ -468,9 +528,9 @@ export class Bar {
   #sleepText() {
     const sleep = this.state.sleep;
     if (!sleep) return '';
-    if (sleep.kind === 'block') return '读完当前段落后暂停';
+    if (sleep.kind === 'block') return t('sleepBlockNote');
     const at = new Date(sleep.at);
-    return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} 暂停朗读`;
+    return t('sleepTimeNote', `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`);
   }
 
   // The shortcuts are shown as they are really set up (they can be changed, and differ on a Mac).
@@ -485,12 +545,12 @@ export class Bar {
     }
     const k = this.shortcuts;
     hint.replaceChildren(
-      h('div', {}, h('kbd', {}, 'Alt'), ' + 点击文字：从那一句开始读'),
-      h('div', {}, '右键菜单：朗读所选内容 / 从此处开始朗读'),
-      h('div', {}, ...keys(k.toggle), '：开始 / 停止'),
-      h('div', {}, ...keys(k.pause), '：暂停 / 继续'),
-      h('div', {}, ...keys(k['prev-sentence']), '、', ...keys(k['next-sentence']), '：上一句 / 下一句'),
-      h('div', {}, '快捷键可以在 chrome://extensions/shortcuts 里修改'),
+      h('div', {}, h('kbd', {}, 'Alt'), t('hintAltClick')),
+      h('div', {}, t('hintContextMenu')),
+      h('div', {}, ...keys(k.toggle), t('hintToggle')),
+      h('div', {}, ...keys(k.pause), t('hintPause')),
+      h('div', {}, ...keys(k['prev-sentence']), t('hintAnd'), ...keys(k['next-sentence']), t('hintSentences')),
+      h('div', {}, t('hintChange')),
     );
   }
 

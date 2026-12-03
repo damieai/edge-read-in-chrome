@@ -1,20 +1,31 @@
-// Bundles the extension's entry points into dist/ and copies static files.
+// Bundles the extension's entry points and copies static files:
+//   node scripts/build.mjs [--watch]     -> dist/, the extension as it is installed
+// The end-to-end tests call buildExtension() for a copy of their own (see test/e2e/helpers.mjs).
 import { build, context } from 'esbuild';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dist = path.join(root, 'dist');
-const watch = process.argv.includes('--watch');
 
-const common = { bundle: true, target: 'chrome116', logLevel: 'info', legalComments: 'inline', sourcemap: false, loader: { '.css': 'text' } };
-const entries = [
-  { entryPoints: [path.join(root, 'src/background/service-worker.js')], outfile: path.join(dist, 'service-worker.js'), format: 'esm' },
-  { entryPoints: [path.join(root, 'src/offscreen/main.js')], outfile: path.join(dist, 'offscreen.js'), format: 'iife' },
-  { entryPoints: [path.join(root, 'src/content/main.js')], outfile: path.join(dist, 'content.js'), format: 'iife' },
-  { entryPoints: [path.join(root, 'src/popup/main.js')], outfile: path.join(dist, 'unavailable.js'), format: 'iife' },
+// [source, bundle, format]
+const ENTRIES = [
+  ['src/background/service-worker.js', 'service-worker.js', 'esm'],
+  ['src/offscreen/main.js', 'offscreen.js', 'iife'],
+  ['src/content/main.js', 'content.js', 'iife'],
+  ['src/content/stub.js', 'stub.js', 'iife'],
+  ['src/popup/main.js', 'unavailable.js', 'iife'],
+  ['src/options/main.js', 'options.js', 'iife'],
+];
+// [source, copy]
+const STATICS = [
+  ['manifest.json', 'manifest.json'],
+  ['_locales', '_locales'],
+  ['src/offscreen/offscreen.html', 'offscreen.html'],
+  ['src/popup/unavailable.html', 'unavailable.html'],
+  ['src/options/options.html', 'options.html'],
+  ['src/content/content.css', 'content.css'],
 ];
 
 // ---- icon: rounded blue tile with a white speaker and two sound waves, drawn with signed distance functions
@@ -69,20 +80,34 @@ function icon(size) {
   return png(size, out);
 }
 
-async function statics() {
-  await mkdir(path.join(dist, 'icons'), { recursive: true });
-  await cp(path.join(root, 'manifest.json'), path.join(dist, 'manifest.json'));
-  await cp(path.join(root, 'src/offscreen/offscreen.html'), path.join(dist, 'offscreen.html'));
-  await cp(path.join(root, 'src/popup/unavailable.html'), path.join(dist, 'unavailable.html'));
-  await cp(path.join(root, 'src/content/content.css'), path.join(dist, 'content.css'));
-  for (const s of [16, 32, 48, 128]) await writeFile(path.join(dist, `icons/icon${s}.png`), icon(s));
+/**
+ * @param {object} [options]
+ * @param {string} [options.outdir] where the extension is written (emptied first)
+ * @param {boolean} [options.test] a build for the end-to-end tests: it exposes a few internals to them
+ * @param {string} [options.ttsOrigin] talk to this origin instead of the real speech service (tests)
+ * @param {boolean} [options.watch] rebuild the bundles when a source file changes
+ * @param {boolean} [options.quiet]
+ */
+export async function buildExtension({ outdir = path.join(root, 'dist'), test = false, ttsOrigin = '', watch = false, quiet = false } = {}) {
+  await rm(outdir, { recursive: true, force: true });
+  await mkdir(path.join(outdir, 'icons'), { recursive: true });
+  for (const [from, to] of STATICS) await cp(path.join(root, from), path.join(outdir, to), { recursive: true });
+  for (const s of [16, 32, 48, 128]) await writeFile(path.join(outdir, `icons/icon${s}.png`), icon(s));
+
+  const common = {
+    bundle: true, target: 'chrome116', logLevel: quiet ? 'warning' : 'info', legalComments: 'inline', sourcemap: false, loader: { '.css': 'text' },
+    define: { __ERA_TEST__: JSON.stringify(test), __ERA_TTS_ORIGIN__: JSON.stringify(ttsOrigin) },
+  };
+  const entries = ENTRIES.map(([from, to, format]) => ({ ...common, entryPoints: [path.join(root, from)], outfile: path.join(outdir, to), format }));
+  if (watch) {
+    for (const e of entries) (await context(e)).watch();
+    console.log('watching… (static files are copied once at start)');
+  } else {
+    await Promise.all(entries.map((e) => build(e)));
+  }
+  return outdir;
 }
 
-await rm(dist, { recursive: true, force: true });
-await statics();
-if (watch) {
-  for (const e of entries) (await context({ ...common, ...e })).watch();
-  console.log('watching… (static files are copied once at start)');
-} else {
-  await Promise.all(entries.map((e) => build({ ...common, ...e })));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await buildExtension({ watch: process.argv.includes('--watch') });
 }

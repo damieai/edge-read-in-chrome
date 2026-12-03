@@ -1,0 +1,11 @@
+{
+  "extName": { "message": "大声朗读（Edge 语音）" },
+  "extDescription": { "message": "在 Chrome 中使用 Microsoft Edge 的在线神经语音朗读网页：逐词高亮、选区朗读、从任意位置开始、倍速调整。" },
+  "actionTitle": { "message": "大声朗读" },
+  "cmdToggle": { "message": "开始 / 停止朗读" },
+  "cmdPause": { "message": "暂停 / 继续" },
+  "cmdPrevSentence": { "message": "上一句" },
+  "cmdNextSentence": { "message": "下一句" },
+  "cmdPrev": { "message": "上一段" },
+  "cmdNext": { "message": "下一段" }
+}
